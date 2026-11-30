@@ -14,6 +14,7 @@ CALSLT:         equ     001Ch
 EXTBIO:         equ     0FFCAh
 ARG:            equ     0F847h
 JIFFY:          equ     0FC9Eh
+LINLEN:         equ     0F3B0h
 
 ;--- MSX-DOS 2 functions
 _CONOUT:        equ     02h
@@ -77,8 +78,11 @@ RAWMAX:         equ     8192+512
 ;==============================================================================
 
 START:
+        ld      e,12                    ; clear the screen
+        call    PUTCH
         ld      de,S_TITLE
         call    PRINT
+        call    RULE
 
         ld      c,_DOSVER
         call    BDOS
@@ -110,6 +114,7 @@ START:
         call    PRINT
         call    PRINT_SERVER
         call    CRLF
+        call    RULE
 
         ld      hl,P_HELLO
         call    HTTP_GET
@@ -1370,6 +1375,20 @@ PARSE_ARGS:
         ld      e,0
         ld      (CHUNK),de
         jr      .next
+
+;--- Horizontal line across the screen (MSX graphic character 17h).
+;    Exactly LINLEN characters: the cursor wraps to the next line by itself.
+RULE:
+        ld      a,(LINLEN)
+        ld      b,a
+.l:     push    bc
+        ld      e,1                     ; graphic character prefix
+        call    PUTCH
+        ld      e,17h+40h
+        call    PUTCH
+        pop     bc
+        djnz    .l
+        ret
 
 PRINT:  ld      c,_STROUT
         jp      BDOS
