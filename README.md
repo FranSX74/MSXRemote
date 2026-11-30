@@ -54,7 +54,22 @@ msxdrop setup-ap --ifname wlanX [--ssid S] [--psk CLAVE] [--channel 1|6|11]
 msxdrop remove-ap
 ```
 
+## Cortafuegos
+
+Si usas ufw (Omarchy lo trae activo), abre el puerto del servidor a la red local y a la red del punto de acceso:
+
+```sh
+sudo ufw allow from 192.168.15.0/24 to any port 8090 proto tcp comment msxdrop
+sudo ufw allow from 10.42.0.0/24 to any port 8090 proto tcp comment msxdrop
+sudo ufw allow from 10.42.0.0/24 to any port 53 comment msxdrop-ap
+sudo ufw allow in to any port 67 proto udp comment msxdrop-ap-dhcp
+```
+
+Cambia 192.168.15.0/24 por tu red. Las dos últimas reglas solo hacen falta con el punto de acceso propio.
+
 ## Red wifi propia (adaptador USB)
+
+El adaptador tiene que admitir el modo AP: mira que `iw phy` muestre `* AP` en "Supported interface modes". El MT7601U **no** lo admite en Linux. Sí lo admiten, por ejemplo, el RT5370 o el RT5572 (Ralink), el MT7610U o el MT7612U (MediaTek) y el AR9271 (Atheros).
 
 El MSXBook y las demás soluciones wifi para MSX solo usan **2,4 GHz**. MSXDrop crea una red de 2,4 GHz con WPA2 (AES) en un adaptador USB dedicado:
 
