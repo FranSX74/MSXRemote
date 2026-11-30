@@ -1,0 +1,21 @@
+{
+  "off": "Servidor apagado",
+  "waiting": "Esperando al MSX",
+  "connected": "MSX conectado (%1)",
+  "sending": "Enviando %1",
+  "hint": "En el MSX: MSXDROP (o MSXDROP %1)",
+  "apError": "La red wifi no arrancó: %1",
+  "sendFiles": "Enviar archivos…",
+  "queue": "Cola",
+  "recent": "Recientes",
+  "cancel": "Cancelar",
+  "resend": "Reenviar",
+  "overwrite": "Reenviar y sobrescribir",
+  "retries": { "one": "%1 reintento", "other": "%1 reintentos" },
+  "state.queued": "en cola",
+  "state.sending": "enviando",
+  "state.ok": "enviado",
+  "state.err": "falló",
+  "state.exist": "ya está en el MSX",
+  "state.cancelled": "cancelado"
+}

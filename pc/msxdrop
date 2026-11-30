@@ -1,0 +1,731 @@
+#!/usr/bin/env python3
+"""msxdrop: send files from the PC to an MSX over UNAPI TCP/IP.
+
+The MSX always opens the connection (MSXDROP.COM polls this server).
+Protocol (HTTP/1.0, one request per connection, numbers in hex):
+  GET /h?n=NAME            heartbeat                -> "OK"
+  GET /q                   next file in the queue   -> "id size flags NAME.EXT\n" or empty
+  GET /f/<id>/<off>/<len>  chunk of data            -> raw bytes, header X-CRC: hhhh
+  GET /d/<id>?r=<result>   end of file (ok, err, exist)
+Every request counts as a heartbeat.
+"""
+
+import argparse
+import json
+import os
+import random
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+VERSION = "0.1.0"
+DEFAULT_PORT = 8090
+ANNOUNCE_PORT = 8091
+MAX_FILE = 32 * 1024 * 1024
+MAX_CHUNK = 8192
+SEEN_TIMEOUT = 6.0
+HISTORY = 20
+AP_CON = "msxdrop-ap"
+
+RUNTIME = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/msxdrop-{os.getuid()}"), "msxdrop")
+STATE_FILE = os.path.join(RUNTIME, "state.json")
+SOCK_FILE = os.path.join(RUNTIME, "control.sock")
+CONFIG_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "msxdrop", "config.json")
+
+DEFAULT_CONFIG = {
+    "port": DEFAULT_PORT,
+    "announce": True,
+    "ap": {"ifname": "", "ssid": "MSXDROP", "psk": "msxdrop1", "channel": 6},
+}
+
+
+# ---------------------------------------------------------------- helpers
+
+def crc16(data, crc=0xFFFF):
+    """CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF)."""
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+_CRC_TABLE = []
+for _i in range(256):
+    _c = _i << 8
+    for _ in range(8):
+        _c = ((_c << 1) ^ 0x1021) & 0xFFFF if _c & 0x8000 else (_c << 1) & 0xFFFF
+    _CRC_TABLE.append(_c)
+
+
+def crc16_fast(data, crc=0xFFFF):
+    t = _CRC_TABLE
+    for b in data:
+        crc = ((crc << 8) & 0xFFFF) ^ t[(crc >> 8) ^ b]
+    return crc
+
+
+FAT_OK = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'()-@^_`{}~")
+
+
+def _fat_part(s, n):
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(c for c in s if not unicodedata.combining(c)).upper()
+    out = "".join(c if c in FAT_OK else "_" for c in s if c not in " .")
+    return out[:n], len(out) > n or out != s.replace(" ", "").replace(".", "")
+
+
+def to_83(filename, taken):
+    """Return an 8.3 name for filename that is not in taken (set of names)."""
+    stem, dot, ext = filename.rpartition(".")
+    if not dot or not stem:
+        stem, ext = filename, ""
+    base, lossy = _fat_part(stem, 8)
+    ext, _ = _fat_part(ext, 3)
+    base = base or "FILE"
+    name = base + ("." + ext if ext else "")
+    if not lossy and name not in taken:
+        return name
+    for n in range(1, 10000):
+        tag = f"~{n}"
+        cand = base[: 8 - len(tag)] + tag + ("." + ext if ext else "")
+        if cand not in taken:
+            return cand
+    raise ValueError("no free 8.3 name")
+
+
+def notify(title, body, critical=False):
+    for cmd in (["omarchy-notification-send", "-g", "󰇚"], ["notify-send", "-a", "msxdrop"]):
+        if shutil.which(cmd[0]):
+            args = cmd + (["-u", "critical"] if critical else []) + [title, body]
+            subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+
+
+def human(n):
+    if n < 1024:
+        return f"{n} B"
+    if n < 1048576:
+        return f"{n / 1024:.1f} KB"
+    return f"{n / 1048576:.1f} MB"
+
+
+def load_config():
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    try:
+        with open(CONFIG_FILE) as f:
+            user = json.load(f)
+        for k, v in user.items():
+            if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+                cfg[k].update(v)
+            else:
+                cfg[k] = v
+    except FileNotFoundError:
+        pass
+    return cfg
+
+
+def save_config(cfg):
+    os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
+    with open(CONFIG_FILE, "w") as f:
+        json.dump(cfg, f, indent=2)
+        f.write("\n")
+
+
+def nmcli(*args):
+    return subprocess.run(["nmcli", *args], capture_output=True, text=True)
+
+
+# ---------------------------------------------------------------- state
+
+class Item:
+    _next_id = 1
+
+    def __init__(self, path, name83, overwrite):
+        with open(path, "rb") as f:
+            self.data = f.read(MAX_FILE + 1)
+        if len(self.data) > MAX_FILE:
+            raise ValueError(f"{path}: larger than {MAX_FILE} bytes")
+        self.id = Item._next_id
+        Item._next_id = (Item._next_id % 0xFFFF) + 1
+        self.path = path
+        self.name = name83
+        self.overwrite = overwrite
+        self.size = len(self.data)
+        self.done = 0          # highest byte served
+        self.retries = 0       # chunks asked more than once
+        self.status = "queued"  # queued sending ok err exist cancelled
+        self.added = time.time()
+        self.finished = None
+        self._served = set()
+
+    def public(self):
+        return {
+            "id": self.id, "path": self.path, "name": self.name, "size": self.size,
+            "done": min(self.done, self.size), "retries": self.retries, "status": self.status,
+            "overwrite": self.overwrite, "added": self.added, "finished": self.finished,
+        }
+
+
+class State:
+    def __init__(self, cfg, fault=0.0, verbose=False):
+        self.cfg = cfg
+        self.fault = fault
+        self.verbose = verbose
+        self.lock = threading.RLock()
+        self.queue = []
+        self.history = []
+        self.msx_ip = None
+        self.msx_name = None
+        self.msx_seen = 0.0
+        self.started = time.time()
+        self.ap = {"configured": bool(cfg["ap"].get("ifname")), "active": False, "ip": None, "error": None}
+        self.port = cfg["port"]
+        self._dirty = threading.Event()
+        self.write()
+
+    def log(self, *a):
+        if self.verbose:
+            print(time.strftime("%H:%M:%S"), *a, file=sys.stderr, flush=True)
+
+    # -- persistence for the bar plugin
+    def snapshot(self):
+        with self.lock:
+            now = time.time()
+            return {
+                "version": VERSION,
+                "running": True,
+                "pid": os.getpid(),
+                "port": self.port,
+                "addresses": local_addresses(),
+                "ap": dict(self.ap),
+                "msx": {
+                    "connected": now - self.msx_seen < SEEN_TIMEOUT,
+                    "ip": self.msx_ip, "name": self.msx_name,
+                    "seen": self.msx_seen or None,
+                },
+                "queue": [i.public() for i in self.queue],
+                "history": [i.public() for i in self.history],
+                "time": now,
+            }
+
+    def write(self):
+        os.makedirs(RUNTIME, exist_ok=True)
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.snapshot(), f)
+        os.replace(tmp, STATE_FILE)
+
+    def touch(self):
+        self._dirty.set()
+
+    def writer_loop(self, stop):
+        last_conn = None
+        while not stop.is_set():
+            self._dirty.wait(1.0)
+            self._dirty.clear()
+            with self.lock:
+                conn = time.time() - self.msx_seen < SEEN_TIMEOUT
+                if last_conn is not None and conn != last_conn:
+                    if conn:
+                        notify("MSX conectado", self.msx_name or self.msx_ip or "")
+                    else:
+                        notify("MSX desconectado", self.msx_name or self.msx_ip or "")
+                last_conn = conn
+            self.write()
+
+    # -- queue operations
+    def add(self, paths, overwrite=False):
+        added = []
+        with self.lock:
+            for p in paths:
+                p = os.path.abspath(os.path.expanduser(p))
+                if not os.path.isfile(p):
+                    raise ValueError(f"no es un archivo: {p}")
+                taken = {i.name for i in self.queue}
+                item = Item(p, to_83(os.path.basename(p), taken), overwrite)
+                self.queue.append(item)
+                added.append(item.public())
+        self.touch()
+        return added
+
+    def find(self, item_id):
+        for i in self.queue:
+            if i.id == item_id:
+                return i
+        return None
+
+    def finish(self, item, status):
+        item.status = status
+        item.finished = time.time()
+        item.data = b""
+        if item in self.queue:
+            self.queue.remove(item)
+        self.history.insert(0, item)
+        del self.history[HISTORY:]
+        self.touch()
+
+    def cancel(self, item_id=None):
+        with self.lock:
+            items = list(self.queue) if item_id is None else [i for i in self.queue if i.id == item_id]
+            for i in items:
+                self.finish(i, "cancelled")
+            return len(items)
+
+    def resend(self, item_id, overwrite):
+        with self.lock:
+            for h in self.history:
+                if h.id == item_id:
+                    return self.add([h.path], overwrite)
+        raise ValueError("no está en el historial")
+
+    def clear_history(self):
+        with self.lock:
+            self.history.clear()
+        self.touch()
+
+    def seen(self, ip, name=None):
+        with self.lock:
+            self.msx_ip = ip
+            if name:
+                self.msx_name = name
+            self.msx_seen = time.time()
+        self.touch()
+
+
+def local_addresses():
+    out = []
+    try:
+        r = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True)
+        for line in r.stdout.splitlines():
+            parts = line.split()
+            dev, addr = parts[1], parts[3].split("/")[0]
+            if dev.startswith(("docker", "br-", "veth", "virbr", "tun", "tap", "bmsx")):
+                continue
+            out.append({"dev": dev, "ip": addr})
+    except OSError:
+        pass
+    return out
+
+
+# ---------------------------------------------------------------- HTTP
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+    server_version = "msxdrop/" + VERSION
+    sys_version = ""
+    state: State = None
+
+    def log_message(self, fmt, *args):
+        self.state.log(self.client_address[0], fmt % args)
+
+    def reply(self, code, body=b"", headers=None):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        st = self.state
+        url = urlparse(self.path)
+        q = parse_qs(url.query)
+        parts = [p for p in url.path.split("/") if p]
+        st.seen(self.client_address[0], (q.get("n") or [None])[0])
+        try:
+            if not parts or parts[0] == "h":
+                return self.reply(200, b"OK\r\n")
+            if parts[0] == "q":
+                return self.get_queue()
+            if parts[0] == "f" and len(parts) == 4:
+                return self.get_chunk(*(int(p, 16) for p in parts[1:]))
+            if parts[0] == "d" and len(parts) == 2:
+                return self.get_done(int(parts[1], 16), (q.get("r") or ["ok"])[0])
+        except ValueError:
+            return self.reply(400, b"bad request\r\n")
+        self.reply(404, b"not found\r\n")
+
+    def get_queue(self):
+        st = self.state
+        with st.lock:
+            item = st.queue[0] if st.queue else None
+            if not item:
+                return self.reply(200, b"")
+            if item.status == "queued":
+                item.status = "sending"
+                st.log("start", item.name, item.size)
+                st.touch()
+            line = f"{item.id:04X} {item.size:08X} {'O' if item.overwrite else '-'} {item.name}\r\n"
+        self.reply(200, line.encode("ascii"))
+
+    def get_chunk(self, item_id, off, length):
+        st = self.state
+        with st.lock:
+            item = st.find(item_id)
+            if not item:
+                return self.reply(410, b"gone\r\n")
+            if length > MAX_CHUNK or off > item.size:
+                return self.reply(416, b"range\r\n")
+            data = item.data[off:off + length]
+            if off in item._served:
+                item.retries += 1
+            item._served.add(off)
+            item.status = "sending"
+            item.done = max(item.done, off)
+            st.touch()
+        crc = crc16_fast(data)
+        headers = {"X-CRC": f"{crc:04X}"}
+        if st.fault and random.random() < st.fault:
+            kind = random.choice(("flip", "short", "drop"))
+            st.log("FAULT", kind, item.name, hex(off))
+            if kind == "flip" and data:
+                b = bytearray(data)
+                b[random.randrange(len(b))] ^= 0x5A
+                data = bytes(b)
+            elif kind == "short":
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("X-CRC", headers["X-CRC"])
+                self.end_headers()
+                self.wfile.write(data[: len(data) // 2])
+                self.close_connection = True
+                return
+            elif kind == "drop":
+                self.close_connection = True
+                return
+        self.reply(200, data, headers)
+
+    def get_done(self, item_id, result):
+        st = self.state
+        with st.lock:
+            item = st.find(item_id)
+            if not item:
+                return self.reply(200, b"OK\r\n")
+            if result == "ok":
+                item.done = item.size
+                st.finish(item, "ok")
+                st.log("done", item.name)
+                notify("Enviado al MSX", f"{item.name} ({human(item.size)})")
+            elif result == "exist":
+                st.finish(item, "exist")
+                notify("Ya existe en el MSX", f"{item.name}: reenvía con sobrescribir", critical=True)
+            else:
+                st.finish(item, "err")
+                notify("Fallo al enviar al MSX", f"{item.name} ({result})", critical=True)
+        self.reply(200, b"OK\r\n")
+
+
+# ---------------------------------------------------------------- announce + control
+
+def announcer(state, stop):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    name = socket.gethostname()[:16].encode("ascii", "replace")
+    msg = b"MSXD!" + state.port.to_bytes(2, "little") + name
+    while not stop.wait(1.0):
+        # 127.255.255.255 reaches emulators (openMSX UnapiNet) on this same PC
+        targets = {"255.255.255.255", "127.255.255.255"}
+        for a in local_addresses():
+            ip = a["ip"].split(".")
+            targets.add(".".join(ip[:3] + ["255"]))
+        for t in targets:
+            try:
+                s.sendto(msg, (t, ANNOUNCE_PORT))
+            except OSError:
+                pass
+
+
+def ap_up(state):
+    ap = state.cfg["ap"]
+    if not ap.get("ifname"):
+        return
+    r = nmcli("connection", "up", AP_CON, "ifname", ap["ifname"])
+    with state.lock:
+        state.ap["active"] = r.returncode == 0
+        state.ap["error"] = None if r.returncode == 0 else (r.stderr.strip() or r.stdout.strip())
+        if r.returncode == 0:
+            ip = nmcli("-g", "IP4.ADDRESS", "device", "show", ap["ifname"]).stdout.strip()
+            state.ap["ip"] = ip.split("/")[0] or None
+    state.touch()
+
+
+def ap_down(state):
+    if state.ap.get("active"):
+        nmcli("connection", "down", AP_CON)
+
+
+def control_loop(state, stop):
+    try:
+        os.unlink(SOCK_FILE)
+    except FileNotFoundError:
+        pass
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(SOCK_FILE)
+    os.chmod(SOCK_FILE, 0o600)
+    srv.listen(4)
+    srv.settimeout(1.0)
+    while not stop.is_set():
+        try:
+            conn, _ = srv.accept()
+        except socket.timeout:
+            continue
+        with conn:
+            try:
+                req = json.loads(conn.makefile().readline())
+                res = handle_command(state, req, stop)
+            except Exception as e:  # report every failure to the client
+                res = {"ok": False, "error": str(e)}
+            conn.sendall((json.dumps(res) + "\n").encode())
+    srv.close()
+    try:
+        os.unlink(SOCK_FILE)
+    except FileNotFoundError:
+        pass
+
+
+def handle_command(state, req, stop):
+    cmd = req.get("cmd")
+    if cmd == "send":
+        return {"ok": True, "added": state.add(req.get("files", []), bool(req.get("overwrite")))}
+    if cmd == "cancel":
+        return {"ok": True, "cancelled": state.cancel(req.get("id"))}
+    if cmd == "resend":
+        return {"ok": True, "added": state.resend(int(req["id"]), bool(req.get("overwrite")))}
+    if cmd == "clear":
+        state.clear_history()
+        return {"ok": True}
+    if cmd == "status":
+        return {"ok": True, "state": state.snapshot()}
+    if cmd == "quit":
+        stop.set()
+        return {"ok": True}
+    return {"ok": False, "error": f"orden desconocida: {cmd}"}
+
+
+def call(req):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(SOCK_FILE)
+    except OSError:
+        sys.exit("msxdrop: el servicio no está en marcha (msxdrop on)")
+    s.sendall((json.dumps(req) + "\n").encode())
+    res = json.loads(s.makefile().readline())
+    s.close()
+    if not res.get("ok"):
+        sys.exit("msxdrop: " + res.get("error", "error"))
+    return res
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_serve(args):
+    cfg = load_config()
+    if args.port:
+        cfg["port"] = args.port
+    if args.no_announce:
+        cfg["announce"] = False
+    state = State(cfg, fault=args.fault, verbose=args.verbose)
+    Handler.state = state
+    ThreadingHTTPServer.allow_reuse_address = True
+    ThreadingHTTPServer.daemon_threads = True
+    httpd = ThreadingHTTPServer((args.bind, cfg["port"]), Handler)
+    stop = threading.Event()
+    threads = [threading.Thread(target=state.writer_loop, args=(stop,), daemon=True),
+               threading.Thread(target=control_loop, args=(state, stop), daemon=True),
+               threading.Thread(target=httpd.serve_forever, daemon=True)]
+    if cfg["announce"]:
+        threads.append(threading.Thread(target=announcer, args=(state, stop), daemon=True))
+    for t in threads:
+        t.start()
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    state.log(f"msxdrop {VERSION} en el puerto {cfg['port']}")
+    if not args.no_ap:
+        threading.Thread(target=ap_up, args=(state,), daemon=True).start()
+    stop.wait()
+    httpd.shutdown()
+    if not args.no_ap:
+        ap_down(state)
+    try:
+        os.unlink(STATE_FILE)
+    except FileNotFoundError:
+        pass
+
+
+def systemctl(*a):
+    return subprocess.run(["systemctl", "--user", *a], capture_output=True, text=True)
+
+
+def cmd_on(args):
+    r = systemctl("start", "msxdrop.service")
+    if r.returncode:
+        sys.exit(r.stderr.strip())
+
+
+def cmd_off(args):
+    r = systemctl("stop", "msxdrop.service")
+    if r.returncode:
+        sys.exit(r.stderr.strip())
+
+
+def cmd_toggle(args):
+    (cmd_off if os.path.exists(STATE_FILE) else cmd_on)(args)
+
+
+def cmd_status(args):
+    try:
+        with open(STATE_FILE) as f:
+            st = json.load(f)
+        try:
+            os.kill(st["pid"], 0)
+        except (OSError, KeyError):
+            st = {"running": False}
+    except (FileNotFoundError, json.JSONDecodeError):
+        st = {"running": False}
+    if not st.get("running"):
+        st = {"running": False, "ap": {"configured": bool(load_config()["ap"].get("ifname"))}}
+    st["now"] = time.time()
+    if args.json:
+        print(json.dumps(st))
+        return
+    if not st["running"]:
+        print("apagado")
+        return
+    m = st["msx"]
+    print("MSX:", f"conectado ({m['name'] or ''} {m['ip']})" if m["connected"] else "esperando")
+    for i in st["queue"]:
+        print(f"  {i['id']:>4} {i['status']:<8} {i['name']:<12} {i['done']}/{i['size']}  {i['path']}")
+    for i in st["history"][:5]:
+        print(f"  {i['id']:>4} {i['status']:<8} {i['name']:<12} {i['size']}")
+
+
+def cmd_send(args):
+    res = call({"cmd": "send", "files": [os.path.abspath(f) for f in args.files], "overwrite": args.overwrite})
+    for i in res["added"]:
+        print(f"{i['name']:<12} {i['size']:>9}  {i['path']}")
+
+
+def cmd_pick(args):
+    title = "Enviar al MSX"
+    r = subprocess.run(["omarchy-file-select", "--title", title, "--multiple"], capture_output=True, text=True)
+    files = [f for f in r.stdout.splitlines() if f]
+    if files:
+        args.files = files
+        cmd_send(args)
+
+
+def cmd_cancel(args):
+    call({"cmd": "cancel", "id": args.id})
+
+
+def cmd_resend(args):
+    call({"cmd": "resend", "id": args.id, "overwrite": args.overwrite})
+
+
+def cmd_clear(args):
+    call({"cmd": "clear"})
+
+
+def cmd_setup_ap(args):
+    cfg = load_config()
+    ap = cfg["ap"]
+    ap.update({k: v for k, v in (("ifname", args.ifname), ("ssid", args.ssid), ("psk", args.psk),
+                                 ("channel", args.channel)) if v is not None})
+    if not ap["ifname"]:
+        sys.exit("falta --ifname (el adaptador USB, por ejemplo wlan1; mira 'nmcli device')")
+    if len(ap["psk"]) < 8:
+        sys.exit("la clave WPA2 necesita al menos 8 caracteres")
+    if ap["channel"] not in range(1, 14):
+        sys.exit("el canal debe ser de 2,4 GHz (1-13; mejor 1, 6 u 11)")
+    nmcli("connection", "delete", AP_CON)
+    r = nmcli("connection", "add", "type", "wifi", "con-name", AP_CON, "ifname", ap["ifname"],
+              "autoconnect", "no", "ssid", ap["ssid"],
+              "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
+              "802-11-wireless.channel", str(ap["channel"]),
+              "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.proto", "rsn",
+              "wifi-sec.pairwise", "ccmp", "wifi-sec.group", "ccmp", "wifi-sec.psk", ap["psk"],
+              "ipv4.method", "shared", "ipv4.addresses", "10.42.0.1/24", "ipv6.method", "disabled")
+    if r.returncode:
+        sys.exit(r.stderr.strip())
+    save_config(cfg)
+    print(f"Red {ap['ssid']} (2,4 GHz, canal {ap['channel']}, WPA2) creada en {ap['ifname']}. IP del PC: 10.42.0.1")
+    if not shutil.which("dnsmasq"):
+        print("AVISO: falta dnsmasq (NetworkManager lo usa para dar IP al MSX): sudo pacman -S dnsmasq")
+
+
+def cmd_remove_ap(args):
+    nmcli("connection", "delete", AP_CON)
+    cfg = load_config()
+    cfg["ap"]["ifname"] = ""
+    save_config(cfg)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="msxdrop", description="Envía archivos del PC a un MSX por UNAPI TCP/IP")
+    p.add_argument("--version", action="version", version=VERSION)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("serve", help="servicio (lo arranca systemd: msxdrop on)")
+    s.add_argument("--port", type=int)
+    s.add_argument("--bind", default="0.0.0.0")
+    s.add_argument("--no-announce", action="store_true")
+    s.add_argument("--no-ap", action="store_true", help="no levantar el punto de acceso")
+    s.add_argument("--fault", type=float, default=0.0, help="probabilidad de fallo inyectado por trozo (pruebas)")
+    s.add_argument("-v", "--verbose", action="store_true")
+    s.set_defaults(func=cmd_serve)
+
+    sub.add_parser("on", help="arrancar el servicio").set_defaults(func=cmd_on)
+    sub.add_parser("off", help="parar el servicio").set_defaults(func=cmd_off)
+    sub.add_parser("toggle", help="arrancar o parar").set_defaults(func=cmd_toggle)
+
+    s = sub.add_parser("status", help="estado")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("send", help="poner archivos en la cola")
+    s.add_argument("files", nargs="+")
+    s.add_argument("-o", "--overwrite", action="store_true", help="sobrescribir si ya existe en el MSX")
+    s.set_defaults(func=cmd_send)
+
+    s = sub.add_parser("pick", help="elegir archivos con el selector y enviarlos")
+    s.add_argument("-o", "--overwrite", action="store_true")
+    s.set_defaults(func=cmd_pick)
+
+    s = sub.add_parser("cancel", help="cancelar un envío (o todos)")
+    s.add_argument("id", type=int, nargs="?")
+    s.set_defaults(func=cmd_cancel)
+
+    s = sub.add_parser("resend", help="reenviar un archivo del historial")
+    s.add_argument("id", type=int)
+    s.add_argument("-o", "--overwrite", action="store_true")
+    s.set_defaults(func=cmd_resend)
+
+    sub.add_parser("clear", help="vaciar el historial").set_defaults(func=cmd_clear)
+
+    s = sub.add_parser("setup-ap", help="crear la red wifi de 2,4 GHz en el adaptador USB")
+    s.add_argument("--ifname")
+    s.add_argument("--ssid")
+    s.add_argument("--psk")
+    s.add_argument("--channel", type=int)
+    s.set_defaults(func=cmd_setup_ap)
+
+    sub.add_parser("remove-ap", help="borrar la red wifi").set_defaults(func=cmd_remove_ap)
+
+    args = p.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

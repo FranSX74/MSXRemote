@@ -1,0 +1,24 @@
+# Pruebas en openMSX
+
+`emu-test.sh RUNDIR SEGUNDOS "ARGUMENTOS DE MSXDROP" [argumentos del servidor]`
+
+Hace estos pasos:
+1. Copia `local/base.dsk` (disco duro Nextor FAT16).
+2. Mete en el disco `MSXDROP.COM` y un `AUTOEXEC.BAT` (`RAMHELPR I`, `UNAPINET`, `MSXDROP ...`).
+3. Arranca un servidor propio en `RUNDIR/rt` y pone en cola `RUNDIR/files/*`. Lo de `RUNDIR/files-o/*` lo pone con sobrescribir.
+4. Ejecuta openMSX (Philips NMS 8250 + Nextor + UnapiNet) los segundos indicados.
+5. Vuelca la pantalla y compara cada archivo recibido con su original.
+
+Ejemplos:
+
+    ./emu-test.sh local/run1 90 127.0.0.1
+    ./emu-test.sh local/run2 110 127.0.0.1 --fault 0.1     # fallos inyectados
+    ./emu-test.sh local/run3 45 ""                         # descubrimiento por UDP
+
+`TCL=otro.tcl` cambia el script de openMSX (por ejemplo, para pulsar ESC o perfilar).
+
+`local/` no va al repositorio. Contiene:
+- `base.dsk`: imagen IDE de 100 MB con Nextor, `RAMHELPR.COM` y `UNAPINET.COM`. Este último es el driver v2 de la rama `unapinet-wire-ua-refactor` de antxiko/openMSXnet, sin licencia, así que no se distribuye.
+- `home/.openMSX/share`: ROMs del sistema y `extensions/NextorEmu.xml`, que apunta a `Nextor-2.1.0.SunriseIDE.emulators.ROM`.
+
+Hace falta la build de openMSX con UnapiNet (`~/.local/openMSX-integracion/bin/openmsx`, o `OPENMSX=...`). `tools/fat.py` lee y escribe la FAT16 de la imagen (ls, get, put, del).

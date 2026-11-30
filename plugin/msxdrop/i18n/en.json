@@ -1,0 +1,21 @@
+{
+  "off": "Server off",
+  "waiting": "Waiting for the MSX",
+  "connected": "MSX connected (%1)",
+  "sending": "Sending %1",
+  "hint": "On the MSX: MSXDROP (or MSXDROP %1)",
+  "apError": "Wi-Fi network not started: %1",
+  "sendFiles": "Send files…",
+  "queue": "Queue",
+  "recent": "Recent",
+  "cancel": "Cancel",
+  "resend": "Send again",
+  "overwrite": "Send again and overwrite",
+  "retries": { "one": "%1 retry", "other": "%1 retries" },
+  "state.queued": "queued",
+  "state.sending": "sending",
+  "state.ok": "sent",
+  "state.err": "failed",
+  "state.exist": "already on the MSX",
+  "state.cancelled": "cancelled"
+}

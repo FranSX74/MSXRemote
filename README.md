@@ -1,0 +1,116 @@
+# MSXDrop
+
+Envía archivos del PC a un MSX por wifi o por red, al estilo de LocalSend. El MSX los guarda en su disco (SD, CF, IDE) con MSX-DOS 2 o Nextor y cualquier implementación UNAPI TCP/IP: el ESP del MSXBook o del SM-X, GR8NET, Obsonet o UnapiNet en openMSX.
+
+- **PC:** un servicio pequeño (`msxdrop`, Python sin dependencias) y un icono en la barra de Omarchy.
+- **MSX:** `MSXDROP.COM` (3 KB, ensamblador Z80). Se queda esperando y guarda lo que le mandas.
+
+No hay seguridad en el protocolo: está pensado para una red local y para un Z80. La seguridad de la wifi la pone WPA2, y el cifrado lo hace el ESP.
+
+## Cómo funciona
+
+1. Enciendes el servidor en el PC (clic derecho en el icono o `msxdrop on`).
+2. En el MSX ejecutas `MSXDROP`. El MSX busca el PC solo: escucha el anuncio UDP del puerto 8091 y, si no lo oye, prueba con la puerta de enlace, que es el PC cuando el MSX está en la red wifi del propio PC.
+3. Desde el panel eliges archivos ("Enviar archivos…") o usas `msxdrop send ARCHIVO...`.
+4. El MSX los baja uno a uno y los guarda en el directorio actual.
+
+Para que sea fiable aunque el ESP vaya justo:
+
+- **El MSX siempre abre la conexión.** No hace falta que el ESP acepte conexiones entrantes.
+- **Trozos con CRC.** El archivo llega por trozos (4 KB por defecto). Cada trozo lleva un CRC-16 y, si llega mal o incompleto, se pide otra vez (hasta 12 veces, con esperas crecientes).
+- **Nada a medias en el disco.** El MSX escribe en `MSXDROP.$$$` y solo al terminar lo renombra. Si algo falla, borra el temporal. Después vacía los búferes de DOS para que puedas apagar en cuanto vea `OK`.
+- **No pisa lo que ya tienes.** Si el archivo ya existe en el MSX, no lo sobrescribe y el panel ofrece "Reenviar y sobrescribir".
+- **Nombres 8.3 desde el PC.** El PC convierte los nombres a 8.3 (sin acentos, `~1` si hay choque) y los pide por número, nunca por nombre.
+
+## Instalación en el PC
+
+```sh
+./install.sh
+```
+
+El instalador hace tres cosas:
+- Copia `msxdrop` en `~/.local/bin`.
+- Crea la unidad de usuario `msxdrop.service`.
+- Añade el plugin `msxdrop` a la barra de Omarchy.
+
+En el icono de la barra:
+
+| Clic | Acción |
+| --- | --- |
+| Izquierdo | Abre el panel: estado del MSX, cola con progreso, cancelar, recientes y reenviar |
+| Derecho | Enciende o apaga el servidor |
+| Central | Abre el selector de archivos |
+
+Órdenes:
+
+```
+msxdrop on | off | toggle          servidor (servicio de usuario de systemd)
+msxdrop status [--json]            estado
+msxdrop send [-o] ARCHIVO...       poner en cola (-o: sobrescribir en el MSX)
+msxdrop pick [-o]                  elegir con el selector de archivos
+msxdrop cancel [ID]                cancelar uno o todos
+msxdrop resend ID [-o]             reenviar desde los recientes
+msxdrop setup-ap --ifname wlanX [--ssid S] [--psk CLAVE] [--channel 1|6|11]
+msxdrop remove-ap
+```
+
+## Red wifi propia (adaptador USB)
+
+El MSXBook y las demás soluciones wifi para MSX solo usan **2,4 GHz**. MSXDrop crea una red de 2,4 GHz con WPA2 (AES) en un adaptador USB dedicado:
+
+```sh
+sudo pacman -S dnsmasq           # NetworkManager lo usa para dar IP al MSX
+nmcli device                     # mira el nombre del adaptador USB, p. ej. wlp0s20f0u2
+msxdrop setup-ap --ifname wlp0s20f0u2 --psk unaclave123 --channel 6
+```
+
+Desde entonces, `msxdrop on` levanta la red `MSXDROP` y `msxdrop off` la apaga. El PC queda en 10.42.0.1 y el MSX recibe una IP por DHCP. En el MSXBook configura el ESP una sola vez con esa red y esa clave.
+
+**Por qué hace falta un adaptador aparte.** La tarjeta interna (Intel AX200) solo puede ser cliente y punto de acceso a la vez si las dos redes comparten canal. Tu wifi de casa va por 5 GHz, y el MSX necesita 2,4 GHz.
+
+**Sin adaptador.** Conecta el MSXBook a la wifi de casa. El MSX encuentra el PC por el anuncio UDP o con `MSXDROP <ip del PC>`; el panel muestra esa IP.
+
+## En el MSX
+
+Copia `MSXDROP.COM` a la SD. Con la pila UNAPI cargada:
+
+```
+MSXDROP                    busca el PC solo
+MSXDROP 192.168.1.20       IP fija (y :puerto si no es 8090)
+MSXDROP /B:8               trozos de 8 KB (1, 2, 4 u 8; por defecto 4)
+```
+
+Los archivos se guardan en el directorio actual: haz `CD` antes si los quieres en otra carpeta. ESC sale.
+
+Compilar (necesita [Nestor80](https://github.com/Konamiman/Nestor80)):
+
+```sh
+msx/build.sh               # deja msx/build/MSXDROP.COM
+```
+
+## Protocolo
+
+HTTP/1.0, una petición por conexión. Los números van en hexadecimal.
+
+| Petición | Respuesta |
+| --- | --- |
+| `GET /h?n=NOMBRE` | `OK` (latido) |
+| `GET /q` | `IIII SSSSSSSS F NOMBRE.EXT` o vacío. `F` = `O` para sobrescribir, `-` si no |
+| `GET /f/<id>/<offset>/<len>` | los bytes, con la cabecera `X-CRC: hhhh` (CRC-16/CCITT-FALSE). `410` si se canceló |
+| `GET /d/<id>?r=ok\|err\|disk\|user\|exist` | fin del archivo |
+
+Anuncio: datagrama UDP al puerto 8091 con `MSXD!` + puerto (2 bytes, little endian) + nombre del PC, cada segundo.
+
+## Pruebas
+
+`test/emu-test.sh` prueba todo en openMSX con UnapiNet y Nextor. Más detalles en `test/README.md`. Casos probados:
+
+- Archivos de 0 B, 1 B, 2 KB exactos, 2 KB + 1, 64 KB y 200 KB, y nombres largos con acentos: todos llegan idénticos.
+- Con `--fault 0.1` (10 % de trozos corrompidos, cortados o con la conexión tirada) también llegan idénticos.
+- Descubrimiento sin IP, "ya existe", sobrescribir, cancelar desde el PC a mitad de envío y salir con ESC.
+
+En openMSX va a unos 13 KB/s con trozos de 8 KB y a unos 8,5 KB/s con 4 KB. En el MSXBook real la velocidad dependerá del ESP.
+
+## Agradecimientos
+
+Inspirado en [msx-net-transfer](https://github.com/antxiko/msx-net-transfer) de Antxiko: anuncio por UDP, HTTP/1.0 simple y archivo temporal con renombrado final. No incluye su código.

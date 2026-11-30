@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "msxdrop",
+  "name": "MSXDrop",
+  "version": "0.1.0",
+  "author": "FranSX74",
+  "license": "MIT",
+  "description": "Send files from this PC to an MSX over UNAPI TCP/IP (MSXDROP.COM on the MSX).",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "MSXDrop",
+    "description": "Send files to an MSX. Left click opens the panel, right click starts or stops the server, middle click picks files.",
+    "category": "Files",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
