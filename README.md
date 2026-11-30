@@ -131,3 +131,5 @@ En openMSX va a unos 13 KB/s con trozos de 8 KB y a unos 8,5 KB/s con 4 KB. En e
 ## Agradecimientos
 
 Inspirado en [msx-net-transfer](https://github.com/antxiko/msx-net-transfer) de Antxiko: anuncio por UDP, HTTP/1.0 simple y archivo temporal con renombrado final. No incluye su código.
+
+El icono de la barra usa el logo MSX (versión vectorial de dominio público de Wikimedia Commons, `MSX-Logo.svg`) con una flecha sobre la S. MSX es una marca de MSX Licensing Corporation.

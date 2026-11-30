@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -26,7 +27,8 @@ Panel {
   readonly property var current: queue.length > 0 && queue[0].status === "sending" ? queue[0] : null
   readonly property int percent: current && current.size > 0 ? Math.floor(100 * current.done / current.size) : 0
 
-  readonly property string barGlyph: !running ? "󰇚" : (current ? "󰇚" : (msx.connected ? "󰍹" : "󰇚"))
+  // MSX logo with a download arrow over the S (msx-drop.svg, white on transparent).
+  readonly property real logoRatio: 455 / 162
 
   function refresh() {
     if (!statusProc.running) statusProc.running = true
@@ -121,11 +123,36 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.barGlyph
+    hasVisualContent: true
     opacity: root.running ? 1.0 : 0.45
-    labelText: root.current && !vertical ? Commons.I18n.formatNumber(root.percent) + "%" : ""
-    slotSize: Style.bar.iconSlot * (root.current && !vertical ? 2 : 1)
+    readonly property real logoHeight: vertical ? (Style.bar.iconSlot - Style.space(6)) / root.logoRatio : Style.bar.iconSize
+    readonly property bool showPercent: root.current !== null && !vertical
+    slotSize: vertical ? Style.bar.iconSlot
+      : logoRow.implicitWidth + Style.space(12)
     tooltipText: ""
+
+    Row {
+      id: logoRow
+      anchors.centerIn: parent
+      spacing: Style.space(4)
+      scale: button.pressScale
+
+      MsxLogo {
+        anchors.verticalCenter: parent.verticalCenter
+        height: button.logoHeight
+        color: button.foreground
+      }
+
+      Text {
+        visible: button.showPercent
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: Commons.I18n.formatNumber(root.percent) + "%"
+        color: button.foreground
+        font.family: root.bar.fontFamily
+        font.pixelSize: Style.bar.iconFont
+      }
+    }
     onPressed: function(b) {
       if (b === Qt.RightButton) root.toggleRunning()
       else if (b === Qt.MiddleButton) root.pickFiles()
@@ -168,13 +195,7 @@ Panel {
           fontFamily: root.bar.fontFamily
           iconOpacity: root.running ? 1.0 : 0.5
           iconComponent: Component {
-            Text {
-              textFormat: Text.PlainText
-              text: "󰍹"
-              color: root.bar.foreground
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.display
-            }
+            MsxLogo { height: Style.font.display * 0.75; color: root.bar.foreground }
           }
           trailingControl: Component {
             ToggleSwitch {
@@ -299,6 +320,36 @@ Panel {
             }
           }
         }
+      }
+    }
+  }
+
+  // The logo painted in any colour: a rectangle masked by the white SVG.
+  component MsxLogo: Item {
+    property color color: "white"
+    width: height * root.logoRatio
+    implicitWidth: width
+    implicitHeight: height
+
+    Image {
+      id: logoMask
+      anchors.fill: parent
+      source: Qt.resolvedUrl("msx-drop.svg")
+      sourceSize: Qt.size(Math.ceil(width * 3), Math.ceil(height * 3))
+      smooth: true
+      mipmap: true
+      visible: false
+      layer.enabled: true
+    }
+    Rectangle {
+      anchors.fill: parent
+      color: parent.color
+      layer.enabled: true
+      layer.effect: MultiEffect {
+        maskEnabled: true
+        maskSource: logoMask
+        maskThresholdMin: 0.5
+        maskSpreadAtMin: 1.0
       }
     }
   }
