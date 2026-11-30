@@ -11,6 +11,7 @@
 ;--- System
 BDOS:           equ     0005h
 CALSLT:         equ     001Ch
+RDSLT:          equ     000Ch
 EXTBIO:         equ     0FFCAh
 ARG:            equ     0F847h
 JIFFY:          equ     0FC9Eh
@@ -103,6 +104,7 @@ START:
 
         call    FIND_UNAPI
         jp      c,FATAL
+        call    PRINT_UNAPI
 
         ld      a,(HAVE_IP)
         or      a
@@ -996,6 +998,77 @@ FIND_UNAPI:
         or      a
         ret
 
+;--- Print "UNAPI: name vD.E (ROM|RAM|pag. 3)"
+PRINT_UNAPI:
+        ld      de,S_UNAPI
+        call    PRINT
+        xor     a                       ; UNAPI_GET_INFO
+        call    UNAPI
+        push    de                      ; D.E = implementation version
+        ld      b,40                    ; at most 40 characters
+.l:     push    bc
+        push    hl
+        call    UREAD
+        pop     hl
+        pop     bc
+        or      a
+        jr      z,.ver
+        cp      ' '
+        jr      c,.ver
+        push    bc
+        push    hl
+        ld      e,a
+        call    PUTCH
+        pop     hl
+        pop     bc
+        inc     hl
+        djnz    .l
+.ver:   ld      de,S_VER
+        call    PRINT
+        pop     hl                      ; H.L = version
+        push    hl
+        ld      l,h
+        ld      h,0
+        ld      de,0
+        call    PRINT_DEC32
+        ld      e,'.'
+        call    PUTCH
+        pop     hl
+        ld      h,0
+        ld      de,0
+        call    PRINT_DEC32
+        ld      a,(UMODE)
+        ld      de,S_UROM
+        cp      1
+        jr      z,.m
+        ld      de,S_URAM
+        cp      2
+        jr      z,.m
+        ld      de,S_UP3
+.m:     jp      PRINT
+
+;--- Read the byte at HL where the UNAPI implementation lives
+UREAD:
+        ld      a,(UMODE)
+        cp      1
+        jr      z,.rom
+        cp      2
+        jr      z,.ram
+        ld      a,(hl)
+        ret
+.rom:   ld      a,(USLOT)
+        call    RDSLT
+        ei
+        ret
+.ram:   ld      a,(USEG)
+        ld      b,a                     ; RD_MAP: A = slot, B = segment
+        ld      a,(USLOT)
+        ld      ix,(UHELPER+1)
+        inc     ix
+        inc     ix
+        inc     ix                      ; helper + 3: read byte from segment
+        jp      (ix)
+
 ;--- Call UNAPI function A with BC, DE, HL as parameters
 UNAPI:
         push    af
@@ -1508,6 +1581,11 @@ R_DISK:         db      "disk",0
 R_USER:         db      "user",0
 R_EXIST:        db      "exist",0
 
+S_UNAPI:        db      "UNAPI: $"
+S_VER:          db      " v$"
+S_UROM:         db      " (ROM)",13,10,"$"
+S_URAM:         db      " (RAM)",13,10,"$"
+S_UP3:          db      " (pag. 3)",13,10,"$"
 S_TITLE:        db      "MSXDROP 0.1 - recibe archivos del PC",13,10,"$"
 S_NODOS2:       db      "Necesita MSX-DOS 2 o Nextor.",13,10,"$"
 S_BADARG:       db      "Uso: MSXDROP [ip[:puerto]] [/B:1|2|4|8]",13,10,"$"

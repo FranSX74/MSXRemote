@@ -5,5 +5,6 @@ cd "$(dirname "$0")"
 N80=${N80:-$(command -v N80 || echo ~/Work/msx-screensaver/tools/n80/N80)}
 mkdir -p build
 "$N80" msxdrop.asm build/MSXDROP.COM --direct-output-write -arl | grep -E 'ERROR|WARN|^Assembly' || true
-test -s build/MSXDROP.COM
-ls -l build/MSXDROP.COM
+"$N80" msxr.asm build/MSXR.BIN --direct-output-write -arl | grep -E 'ERROR|WARN|^Assembly' || true
+test -s build/MSXDROP.COM && test -s build/MSXR.BIN
+ls -l build/MSXDROP.COM build/MSXR.BIN

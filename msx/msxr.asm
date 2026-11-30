@@ -1,0 +1,1200 @@
+;==============================================================================
+; MSXR - MSXDrop remote: a resident agent for MSX-BASIC.
+;
+; BLOAD"MSXR.BIN",R in direct mode. The installer types
+;   CLEAR200,<newhimem>:DEFUSR=<install2>:Q=USR(0)
+; into the keyboard buffer, so BASIC itself makes room for a small stub
+; under HIMEM. The real code lives in a mapper segment of its own (needs
+; the DOS 2 / Nextor mapper support routines), so BASIC keeps its memory.
+;
+; The stub hooks H.CHGE. Whenever BASIC waits for a key, the agent talks to
+; the PC (port 8092, a persistent TCP connection opened by the MSX) until a
+; key is in the keyboard buffer: the PC can type keys and read the screen.
+;
+; Frames both ways: type (1 byte), length (2 bytes, LE), payload.
+;   PC -> MSX  K text    keys to type (the MSX answers k when it typed them)
+;              S         read the text screen
+;              P         ping
+;   MSX -> PC  H name    hello / heartbeat
+;              S hdr+txt screen: mode, width, rows, csrx, csry, stride, text
+;              k         keys typed
+;              P         pong
+;==============================================================================
+
+; --- BIOS / system
+RDSLT:          equ     000Ch
+CALSLT:         equ     001Ch
+CHPUT:          equ     00A2h
+EXTBIO:         equ     0FFCAh
+H_CHGE:         equ     0FDC2h
+HIMEM:          equ     0FC4Ah
+ARG:            equ     0F847h
+JIFFY:          equ     0FC9Eh
+EXPTBL:         equ     0FCC1h
+LINLEN:         equ     0F3B0h
+CRTCNT:         equ     0F3B1h
+TXTNAM:         equ     0F3B3h
+TXTCGP:         equ     0F3B7h
+T32CGP:         equ     0F3C1h
+T32NAM:         equ     0F3BDh
+SCRMOD:         equ     0FCAFh
+CSRY:           equ     0F3DCh
+CSRX:           equ     0F3DDh
+PUTPNT:         equ     0F3F8h
+GETPNT:         equ     0F3FAh
+KEYBUF:         equ     0FBF0h
+KEYEND:         equ     0FC18h
+
+; --- TCP/IP UNAPI
+TCPIP_UDP_OPEN: equ     8
+TCPIP_UDP_CLOSE: equ    9
+TCPIP_UDP_RCV:  equ     12
+TCPIP_TCP_OPEN: equ     13
+TCPIP_TCP_ABORT: equ    15
+TCPIP_TCP_STATE: equ    16
+TCPIP_TCP_SEND: equ     17
+TCPIP_TCP_RCV:  equ     18
+TCPIP_WAIT:     equ     29
+ERR_BUFFER:     equ     13
+TCP_ESTABLISHED: equ    4
+
+ANN_PORT:       equ     8091
+REMOTE_OFFSET:  equ     2               ; remote port = announced HTTP port + 2
+
+; --- Timing, in jiffies
+T_RETRY:        equ     120             ; between connection attempts
+T_ESTAB:        equ     300             ; to reach ESTABLISHED
+T_BEAT:         equ     120             ; heartbeat to the PC
+T_DEAD:         equ     600             ; silence from the PC before reconnecting
+T_SEND:         equ     180             ; to push one frame out
+
+;==============================================================================
+; BLOAD header and installer (runs at B000h in BASIC's own memory)
+;==============================================================================
+
+        org     0B000h-7
+        db      0FEh
+        dw      INSTALL, BIN_END-1, INSTALL
+
+INSTALL:
+        jp      INSTALL1
+INSTALL2_ENT:
+        jp      INSTALL2
+
+;--- Step 1, from BLOAD ,R: check the system and type the CLEAR line.
+INSTALL1:
+        ld      hl,S_TITLE
+        call    PUTS
+        ; already there?
+        ld      a,(H_CHGE)
+        cp      0C3h
+        jr      nz,.new
+        ld      hl,(H_CHGE+1)
+        ld      de,STUB_SIG-STUB_HOOK
+        add     hl,de
+        ld      de,SIG
+        ld      b,4
+.cmp:   ld      a,(de)
+        cp      (hl)
+        jr      nz,.new
+        inc     hl
+        inc     de
+        djnz    .cmp
+        ld      hl,S_ALREADY
+        jp      PUTS
+.new:
+        call    GET_MAPPER
+        ld      hl,S_NOMAPPER
+        jp      c,PUTS
+        ; any TCP/IP UNAPI implementation?
+        ld      hl,S_TCPIP
+        ld      de,ARG
+        ld      bc,7
+        ldir
+        xor     a
+        ld      b,0
+        ld      de,2222h
+        call    EXTBIO
+        ld      a,b
+        or      a
+        ld      hl,S_NOUNAPI
+        jp      z,PUTS
+
+        ; new HIMEM, even, with room for the stub
+        ld      hl,(HIMEM)
+        ld      de,STUB_LEN
+        or      a
+        sbc     hl,de
+        res     0,l
+        ld      (NEWHIM),hl
+
+        ; "CLEAR200,<newhim>:DEFUSR=<install2>:Q=USR(0)" + CR into KEYBUF
+        ld      de,LINE
+        ld      hl,S_CLEAR
+        call    STRCPY
+        ld      hl,(NEWHIM)
+        call    DEC16
+        ld      hl,S_DEFUSR
+        call    STRCPY
+        ld      hl,INSTALL2_ENT
+        call    DEC16
+        ld      hl,S_USR
+        call    STRCPY                  ; DE = end of line
+        ld      hl,LINE
+.type:  ld      a,(hl)
+        or      a
+        ret     z
+        push    hl
+        call    PUTKEY
+        pop     hl
+        inc     hl
+        jr      .type
+
+;--- Step 2, from USR after CLEAR: segment, stub and hook.
+INSTALL2:
+        call    GET_MAPPER
+        ret     c
+        ld      a,1                     ; system segment, survives NEW/RUN
+        ld      b,0                     ; primary mapper
+        call    MAP_ALL
+        ld      hl,S_NOSEG
+        jp      c,PUTS
+        ld      (SEGNUM),a
+
+        ; copy the segment image with WR_SEG (it maps through page 2)
+        ld      hl,SEG_IMAGE
+        ld      de,8000h
+        ld      bc,SEG_LEN
+.copy:  push    bc
+        push    hl
+        push    de
+        ex      de,hl                   ; HL = target, DE = source
+        ld      a,(de)
+        ld      e,a
+        ld      a,(SEGNUM)
+        call    MAP_WR                  ; A = segment, HL = address, E = byte
+        pop     de
+        pop     hl
+        pop     bc
+        inc     hl
+        inc     de
+        dec     bc
+        ld      a,b
+        or      c
+        jr      nz,.copy
+        ei
+
+        ; stub under HIMEM, patched with our segment and the mapper routines
+        ld      hl,STUB_IMAGE
+        ld      de,(HIMEM)
+        ld      (STUB_BASE),de
+        ld      bc,STUB_LEN
+        ldir
+        ld      ix,(STUB_BASE)
+        ld      a,(SEGNUM)
+        ld      (ix+STUB_SEG+1-STUB_START),a
+        ld      hl,(MAPJT)
+        ld      de,27h                  ; GET_P2
+        add     hl,de
+        ld      (ix+STUB_GETP2+1-STUB_START),l
+        ld      (ix+STUB_GETP2+2-STUB_START),h
+        ld      de,0FFFDh               ; PUT_P2 = GET_P2 - 3
+        add     hl,de
+        ld      (ix+STUB_PUTP2A+1-STUB_START),l
+        ld      (ix+STUB_PUTP2A+2-STUB_START),h
+        ld      (ix+STUB_PUTP2B+1-STUB_START),l
+        ld      (ix+STUB_PUTP2B+2-STUB_START),h
+
+        ; chain H.CHGE
+        di
+        ld      hl,H_CHGE
+        ld      de,(STUB_BASE)
+        push    de
+        ld      bc,STUB_OLD-STUB_START
+        ex      de,hl
+        add     hl,bc
+        ex      de,hl
+        ld      bc,5
+        ldir
+        pop     hl
+        ld      bc,STUB_HOOK-STUB_START
+        add     hl,bc
+        ld      a,0C3h
+        ld      (H_CHGE),a
+        ld      (H_CHGE+1),hl
+        ei
+        ld      hl,S_ACTIVE
+        jp      PUTS
+
+;--- Mapper support routines: CY if missing. MAPJT = jump table.
+GET_MAPPER:
+        xor     a
+        ld      de,0402h
+        call    EXTBIO
+        or      a
+        scf
+        ret     z
+        ld      (MAPJT),hl
+        or      a
+        ret
+
+MAP_ALL:
+        push    hl
+        ld      hl,(MAPJT)
+        ex      (sp),hl
+        ret                             ; ALL_SEG = +0
+
+MAP_WR:
+        push    hl
+        push    de
+        ld      hl,(MAPJT)
+        ld      de,9                    ; WR_SEG
+        add     hl,de
+        pop     de
+        ex      (sp),hl
+        ret
+
+;--- Put A in the keyboard buffer
+PUTKEY:
+        di
+        ld      hl,(PUTPNT)
+        ld      (hl),a
+        inc     hl
+        ld      a,l
+        cp      KEYEND and 0FFh
+        jr      nz,.ok
+        ld      hl,KEYBUF
+.ok:    ld      (PUTPNT),hl
+        ei
+        ret
+
+;--- Copy the zero-terminated string at HL to DE (DE ends on the zero)
+STRCPY:
+        ld      a,(hl)
+        ld      (de),a
+        or      a
+        ret     z
+        inc     hl
+        inc     de
+        jr      STRCPY
+
+;--- Write HL in decimal at DE, zero terminated (DE ends on the zero)
+DEC16:
+        ld      bc,-10000
+        call    .dig
+        ld      bc,-1000
+        call    .dig
+        ld      bc,-100
+        call    .dig
+        ld      bc,-10
+        call    .dig
+        ld      a,l
+        add     a,'0'
+        ld      (de),a
+        inc     de
+        xor     a
+        ld      (de),a
+        ret
+.dig:   ld      a,'0'-1
+.l:     inc     a
+        add     hl,bc
+        jr      c,.l
+        sbc     hl,bc
+        ld      (de),a
+        inc     de
+        ret
+
+PUTS:   ld      a,(hl)
+        or      a
+        ret     z
+        call    CHPUT
+        inc     hl
+        jr      PUTS
+
+SIG:            db      "MSXR"
+S_TCPIP:        db      "TCP/IP",0
+S_TITLE:        db      "MSXR 0.1 - MSXDrop remoto",13,10,0
+S_ALREADY:      db      "Ya esta activo.",13,10,0
+S_NOMAPPER:     db      "Necesita Nextor o MSX-DOS 2 (mapper).",13,10,0
+S_NOUNAPI:      db      "No hay TCP/IP UNAPI.",13,10,0
+S_NOSEG:        db      "No hay segmentos libres.",13,10,0
+S_ACTIVE:       db      "MSXR activo: el PC ya puede conectar.",13,10,0
+S_CLEAR:        db      "CLEAR200,",0
+S_DEFUSR:       db      ":DEFUSR=",0
+S_USR:          db      ":Q=USR(0)",13,0
+MAPJT:          dw      0
+NEWHIM:         dw      0
+STUB_BASE:      dw      0
+SEGNUM:         db      0
+LINE:           ds      48
+
+;==============================================================================
+; Stub: copied under HIMEM. Maps our segment into page 2 and calls it.
+;==============================================================================
+
+STUB_IMAGE:
+        .phase  0
+STUB_START:
+STUB_SIG:       db      "MSXR"
+STUB_HOOK:
+        push    af
+        push    bc
+        push    de
+        push    hl
+        push    ix
+        push    iy
+STUB_GETP2:
+        call    0                       ; GET_P2
+        push    af
+STUB_SEG:
+        ld      a,0
+STUB_PUTP2A:
+        call    0                       ; PUT_P2
+        call    8000h                   ; agent entry
+        pop     af
+STUB_PUTP2B:
+        call    0                       ; PUT_P2: back to BASIC's segment
+        pop     iy
+        pop     ix
+        pop     hl
+        pop     de
+        pop     bc
+        pop     af
+STUB_OLD:       ds      5,0C9h          ; previous H.CHGE contents
+STUB_END:
+        .dephase
+STUB_LEN:       equ     STUB_END-STUB_START
+
+;==============================================================================
+; Agent: runs in its own segment, mapped in page 2
+;==============================================================================
+
+SEG_IMAGE:
+        .phase  8000h
+SEG_START:
+        jp      POLL
+
+; --- state
+BUSY:           db      0
+INITED:         db      0
+DISABLED:       db      0
+UMODE:          db      0               ; 1 ROM, 2 RAM helper, 3 page 3
+USEG:           db      0               ; USEG/USLOT read together into IY
+USLOT:          db      0
+UENTRY:         dw      0
+NSTATE:         db      0               ; 0 discover, 1 open, 2 wait, 3 run
+UDPCONN:        db      0FFh
+CONN:           db      0
+SRV_IP:         ds      4
+SRV_PORT:       dw      0
+T_NEXT:         dw      0               ; jiffy for the next attempt
+T_START:        dw      0
+T_RX:           dw      0
+T_TX:           dw      0
+RXLEN:          dw      0
+PENDLEN:        dw      0
+PENDPOS:        dw      0
+KDUE:           db      0
+FRAME:          ds      3               ; header of the frame being sent
+
+; --- buffers after the image (uninitialised)
+RXBUF:          equ     0A000h          ; 1 KB
+RXMAX:          equ     1024
+PEND:           equ     0A400h          ; 1 KB of keys to type
+PENDMAX:        equ     1024
+UDPBUF:         equ     0A800h          ; 64
+PBLK:           equ     0A840h          ; TCP_OPEN parameters
+SCRBUF:         equ     0A900h          ; 6 + 80*27
+
+;--- Entry from the stub: serve the PC until a key is waiting
+POLL:
+        ld      a,(BUSY)
+        or      a
+        ret     nz
+        inc     a
+        ld      (BUSY),a
+        ld      a,(INITED)
+        or      a
+        call    z,INIT
+        ld      a,(DISABLED)
+        or      a
+        jr      nz,.out
+        call    FEED_KEYS
+        call    KEY_WAITING
+        jr      nz,.out
+        call    CUR_SHOW                ; CHGET draws it only after this hook
+.loop:  call    FEED_KEYS
+        call    KEY_WAITING
+        jr      nz,.done
+        call    NET_STEP
+        jr      .loop
+.done:  call    CUR_HIDE
+.out:   xor     a
+        ld      (BUSY),a
+        ret
+
+;--- Cursor in text modes, as the BIOS draws it: the character under the
+;    cursor goes to pattern 255, inverted, and 255 goes on the screen.
+CUR_SHOW:
+        xor     a
+        ld      (CURON),a
+        call    TEXT_GEOM
+        ret     c
+        ; HL = name table + (CSRY-1)*stride + left + CSRX-1
+        ld      a,(CSRY)
+        dec     a
+        ld      b,a
+        ld      a,(STRIDE)
+        ld      e,a
+        ld      d,0
+        ld      hl,(NAMBASE)
+        inc     b
+        jr      .m1
+.m:     add     hl,de
+.m1:    djnz    .m
+        ld      a,(LEFT)
+        ld      e,a
+        add     hl,de
+        ld      a,(CSRX)
+        dec     a
+        ld      e,a
+        add     hl,de
+        ld      (CURADR),hl
+        ld      bc,1
+        ld      de,CURCHR
+        call    VRAM_READ
+        ; pattern of that character, inverted, into pattern 255
+        ld      a,(CURCHR)
+        ld      l,a
+        ld      h,0
+        add     hl,hl
+        add     hl,hl
+        add     hl,hl
+        ld      de,(PATBASE)
+        add     hl,de
+        ld      bc,8
+        ld      de,CURPAT
+        call    VRAM_READ
+        ld      hl,CURPAT
+        ld      b,8
+.inv:   ld      a,(hl)
+        cpl
+        ld      (hl),a
+        inc     hl
+        djnz    .inv
+        ld      hl,(PATBASE)
+        ld      de,255*8
+        add     hl,de
+        ld      de,CURPAT
+        ld      bc,8
+        call    VRAM_WRITE
+        ld      hl,(CURADR)
+        ld      de,FF_BYTE
+        ld      bc,1
+        call    VRAM_WRITE
+        ld      a,1
+        ld      (CURON),a
+        ret
+
+CUR_HIDE:
+        ld      a,(CURON)
+        or      a
+        ret     z
+        xor     a
+        ld      (CURON),a
+        ld      hl,(CURADR)
+        ld      de,CURCHR
+        ld      bc,1
+        jp      VRAM_WRITE
+
+;--- Text mode geometry: NAMBASE, PATBASE, STRIDE, LEFT. CY if not text.
+TEXT_GEOM:
+        ld      a,(SCRMOD)
+        or      a
+        jr      z,.t40
+        dec     a
+        scf
+        ret     nz
+        ld      hl,(T32NAM)
+        ld      de,(T32CGP)
+        ld      a,32
+        jr      .set
+.t40:   ld      hl,(TXTNAM)
+        ld      de,(TXTCGP)
+        ld      a,(LINLEN)
+        cp      41
+        ld      a,40
+        jr      c,.set
+        ld      a,80
+.set:   ld      (NAMBASE),hl
+        ld      (PATBASE),de
+        ld      (STRIDE),a
+        ld      b,a
+        ld      a,(LINLEN)
+        ld      c,a
+        ld      a,b
+        sub     c                       ; stride - width
+        jr      nc,.pos
+        xor     a
+.pos:   inc     a
+        srl     a                       ; (stride - width + 1) / 2
+        ld      (LEFT),a
+        or      a
+        ret
+
+CURON:          db      0
+CURCHR:         db      0
+CURADR:         dw      0
+CURPAT:         ds      8
+FF_BYTE:        db      0FFh
+NAMBASE:        dw      0
+PATBASE:        dw      0
+STRIDE:         db      0
+LEFT:           db      0
+
+;--- NZ if the keyboard buffer has a key
+KEY_WAITING:
+        ld      hl,(GETPNT)
+        ld      de,(PUTPNT)
+        or      a
+        sbc     hl,de
+        ret
+
+INIT:
+        ld      a,1
+        ld      (INITED),a
+        ld      hl,(JIFFY)
+        ld      (T_NEXT),hl
+        ld      (T_TX),hl
+        call    FIND_UNAPI
+        ret     nc
+        ld      a,1
+        ld      (DISABLED),a
+        ret
+
+;==============================================================================
+; Network state machine: each call does a short step
+;==============================================================================
+
+NET_STEP:
+        ld      a,TCPIP_WAIT
+        call    UNAPI
+        ld      a,(NSTATE)
+        or      a
+        jp      z,ST_DISCOVER
+        dec     a
+        jp      z,ST_OPEN
+        dec     a
+        jp      z,ST_WAIT
+        jp      ST_RUN
+
+;--- 0: listen for the PC's UDP announcement
+ST_DISCOVER:
+        ld      a,(UDPCONN)
+        inc     a
+        jr      nz,.rcv
+        ld      hl,ANN_PORT
+        ld      b,0
+        ld      a,TCPIP_UDP_OPEN
+        call    UNAPI
+        or      a
+        ret     nz
+        ld      a,b
+        ld      (UDPCONN),a
+.rcv:   ld      a,(UDPCONN)
+        ld      b,a
+        ld      hl,UDPBUF
+        ld      de,64
+        ld      a,TCPIP_UDP_RCV
+        call    UNAPI
+        or      a
+        ret     nz
+        ; "MSXD!" + port
+        push    hl
+        push    de
+        ld      hl,UDPBUF
+        ld      de,S_MAGIC
+        ld      b,5
+.cmp:   ld      a,(de)
+        cp      (hl)
+        jr      nz,.bad
+        inc     hl
+        inc     de
+        djnz    .cmp
+        pop     de
+        pop     hl
+        ld      a,l
+        ld      (SRV_IP),a
+        ld      a,h
+        ld      (SRV_IP+1),a
+        ld      a,e
+        ld      (SRV_IP+2),a
+        ld      a,d
+        ld      (SRV_IP+3),a
+        ld      hl,(UDPBUF+5)
+        ld      de,REMOTE_OFFSET
+        add     hl,de
+        ld      (SRV_PORT),hl
+        ld      a,(UDPCONN)
+        ld      b,a
+        ld      a,TCPIP_UDP_CLOSE
+        call    UNAPI
+        ld      a,0FFh
+        ld      (UDPCONN),a
+        ld      a,1
+        ld      (NSTATE),a
+        ret
+.bad:   pop     de
+        pop     hl
+        ret
+
+;--- 1: open the TCP connection
+ST_OPEN:
+        ld      hl,(T_NEXT)
+        call    PASSED
+        ret     nc
+        ld      hl,SRV_IP
+        ld      de,PBLK
+        ld      bc,4
+        ldir
+        ld      hl,(SRV_PORT)
+        ld      (PBLK+4),hl
+        ld      hl,0FFFFh
+        ld      (PBLK+6),hl             ; any local port
+        ld      hl,0
+        ld      (PBLK+8),hl             ; default timeout
+        xor     a
+        ld      (PBLK+10),a             ; active, transient
+        ld      hl,PBLK
+        ld      a,TCPIP_TCP_OPEN
+        call    UNAPI
+        or      a
+        jr      nz,RETRY_LATER
+        ld      a,b
+        ld      (CONN),a
+        ld      hl,(JIFFY)
+        ld      (T_START),hl
+        ld      a,2
+        ld      (NSTATE),a
+        ret
+
+;--- 2: wait for ESTABLISHED
+ST_WAIT:
+        call    CONN_STATE
+        cp      TCP_ESTABLISHED
+        jr      z,.up
+        ld      hl,(T_START)
+        ld      de,T_ESTAB
+        add     hl,de
+        call    PASSED
+        ret     nc
+        jr      DROP_CONN
+.up:    ld      hl,(JIFFY)
+        ld      (T_RX),hl
+        ld      hl,0
+        ld      (RXLEN),hl
+        ld      a,3
+        ld      (NSTATE),a
+        jp      SEND_HELLO
+
+;--- Abort the connection and try again in a while
+DROP_CONN:
+        ld      a,(CONN)
+        ld      b,a
+        ld      a,TCPIP_TCP_ABORT
+        call    UNAPI
+        ld      hl,0
+        ld      (PENDLEN),hl
+        xor     a
+        ld      (KDUE),a
+RETRY_LATER:
+        ld      hl,(JIFFY)
+        ld      de,T_RETRY
+        add     hl,de
+        ld      (T_NEXT),hl
+        ld      a,1
+        ld      (NSTATE),a
+        ret
+
+;--- A = TCP state of our connection (0 if it is gone)
+CONN_STATE:
+        ld      a,(CONN)
+        ld      b,a
+        ld      hl,0
+        ld      a,TCPIP_TCP_STATE
+        call    UNAPI
+        or      a
+        ld      a,0
+        ret     nz
+        ld      a,b
+        ld      (AVAIL),hl
+        ret
+AVAIL:          dw      0
+
+;--- 3: connected
+ST_RUN:
+        call    CONN_STATE
+        cp      TCP_ESTABLISHED
+        jr      nz,DROP_CONN
+        ld      hl,(AVAIL)
+        ld      a,h
+        or      l
+        jr      z,.noin
+        ; receive what fits: DE = RXBUF + RXLEN, HL = RXMAX - RXLEN
+        ld      de,(RXLEN)
+        ld      hl,RXMAX
+        or      a
+        sbc     hl,de
+        jr      z,.noin
+        push    hl
+        ld      hl,RXBUF
+        add     hl,de
+        ex      de,hl
+        pop     hl
+        ld      a,(CONN)
+        ld      b,a
+        ld      a,TCPIP_TCP_RCV
+        call    UNAPI
+        or      a
+        jr      nz,.noin
+        ld      hl,(RXLEN)
+        add     hl,bc
+        ld      (RXLEN),hl
+        ld      hl,(JIFFY)
+        ld      (T_RX),hl
+        call    PARSE
+.noin:
+        ; dead PC?
+        ld      hl,(T_RX)
+        ld      de,T_DEAD
+        add     hl,de
+        call    PASSED
+        jp      c,DROP_CONN
+        ; heartbeat
+        ld      hl,(T_TX)
+        ld      de,T_BEAT
+        add     hl,de
+        call    PASSED
+        ret     nc
+        jp      SEND_HELLO
+
+;--- Handle every complete frame in RXBUF
+PARSE:
+        ld      hl,(RXLEN)
+        ld      de,3
+        or      a
+        sbc     hl,de
+        ret     c                       ; no header yet
+        ld      de,(RXBUF+1)            ; payload length
+        or      a
+        sbc     hl,de
+        ret     c                       ; not complete
+        push    de
+        ld      a,(RXBUF)
+        ld      hl,RXBUF+3
+        call    HANDLE
+        pop     de
+        ; drop the frame: move the rest down
+        ld      hl,3
+        add     hl,de                   ; HL = frame size
+        push    hl
+        ex      de,hl
+        ld      hl,(RXLEN)
+        or      a
+        sbc     hl,de
+        ld      (RXLEN),hl
+        ld      b,h
+        ld      c,l                     ; BC = bytes left
+        pop     de
+        ld      hl,RXBUF
+        add     hl,de                   ; HL = next frame
+        ld      de,RXBUF
+        ld      a,b
+        or      c
+        jr      z,PARSE
+        ldir
+        jr      PARSE
+
+;--- A = type, HL = payload, DE = length
+HANDLE:
+        cp      'K'
+        jr      z,H_KEYS
+        cp      'S'
+        jp      z,SEND_SCREEN
+        cp      'P'
+        ret     nz
+        ld      a,'P'
+        ld      hl,0
+        ld      bc,0
+        jp      SEND_FRAME
+
+H_KEYS:
+        ; append to PEND (the PC never sends more than PENDMAX at once)
+        push    hl
+        ld      hl,(PENDLEN)
+        push    hl
+        add     hl,de
+        ld      bc,PENDMAX+1
+        or      a
+        sbc     hl,bc
+        pop     hl
+        pop     bc                      ; BC = payload
+        ret     nc                      ; would overflow: ignore
+        push    de
+        ld      de,PEND
+        add     hl,de
+        ex      de,hl                   ; DE = PEND + PENDLEN
+        ld      h,b
+        ld      l,c
+        pop     bc                      ; BC = length
+        push    bc
+        ld      a,b
+        or      c
+        jr      z,.nil
+        ldir
+.nil:   pop     bc
+        ld      hl,(PENDLEN)
+        add     hl,bc
+        ld      (PENDLEN),hl
+        ld      a,1
+        ld      (KDUE),a
+        ret
+
+;--- Move pending keys into the keyboard buffer while there is room
+FEED_KEYS:
+        ld      hl,(PENDLEN)
+        ld      a,h
+        or      l
+        jr      z,.empty
+        ld      de,(PENDPOS)
+        or      a
+        sbc     hl,de
+        jr      z,.done
+        ; room in KEYBUF? next(PUTPNT) != GETPNT
+        di
+        ld      hl,(PUTPNT)
+        push    hl
+        inc     hl
+        ld      a,l
+        cp      KEYEND and 0FFh
+        jr      nz,.n
+        ld      hl,KEYBUF
+.n:     ld      de,(GETPNT)
+        or      a
+        sbc     hl,de
+        add     hl,de
+        pop     de                      ; DE = PUTPNT
+        jr      z,.full
+        ld      (PUTPNT),hl
+        ld      hl,(PENDPOS)
+        push    hl
+        ld      bc,PEND
+        add     hl,bc
+        ld      a,(hl)
+        ld      (de),a
+        pop     hl
+        inc     hl
+        ld      (PENDPOS),hl
+        ei
+        jr      FEED_KEYS
+.full:  ei
+        ret
+.done:  ld      hl,0
+        ld      (PENDLEN),hl
+        ld      (PENDPOS),hl
+.empty: ld      a,(KDUE)
+        or      a
+        ret     z
+        ld      a,(NSTATE)
+        cp      3
+        ret     nz
+        xor     a
+        ld      (KDUE),a
+        ld      a,'k'
+        ld      hl,0
+        ld      bc,0
+        jp      SEND_FRAME
+
+SEND_HELLO:
+        ld      a,'H'
+        ld      hl,S_HELLO
+        ld      bc,S_HELLO_LEN
+        jp      SEND_FRAME
+
+;--- Screen: mode, width, rows, csrx, csry, stride, then rows*stride bytes
+SEND_SCREEN:
+        ld      ix,SCRBUF
+        ld      a,(SCRMOD)
+        ld      (ix+0),a
+        ld      a,(LINLEN)
+        ld      (ix+1),a
+        ld      a,(CRTCNT)
+        ld      (ix+2),a
+        ld      a,(CSRX)
+        ld      (ix+3),a
+        ld      a,(CSRY)
+        ld      (ix+4),a
+        ld      (ix+5),0
+        ld      a,(SCRMOD)
+        or      a
+        jr      z,.txt1
+        dec     a
+        jr      z,.txt32
+        ld      bc,6                    ; graphics mode: header only
+        jr      .send
+.txt32: ld      hl,(T32NAM)
+        ld      a,32
+        jr      .rd
+.txt1:  ld      hl,(TXTNAM)
+        ld      a,(LINLEN)
+        cp      41
+        ld      a,40
+        jr      c,.rd
+        ld      a,80
+.rd:    ld      (ix+5),a
+        ; BC = stride * rows
+        ld      e,a
+        ld      d,0
+        push    hl
+        ld      hl,0
+        ld      a,(CRTCNT)
+        ld      b,a
+.mul:   add     hl,de
+        djnz    .mul
+        ld      b,h
+        ld      c,l
+        pop     hl
+        push    bc
+        ld      de,SCRBUF+6
+        call    VRAM_READ
+        pop     bc
+        ld      hl,6
+        add     hl,bc
+        ld      b,h
+        ld      c,l
+.send:  ld      a,'S'
+        ld      hl,SCRBUF
+        jp      SEND_FRAME
+
+;--- Read BC bytes of VRAM from HL (below 16K) into DE
+VRAM_READ:
+        push    bc
+        push    de
+        push    hl
+        ld      a,(EXPTBL)
+        ld      hl,002Dh                ; MSX version
+        call    RDSLT
+        pop     hl
+        pop     de
+        pop     bc
+        di
+        or      a
+        jr      z,.msx1
+        xor     a                       ; R#14 = 0 (VRAM bank)
+        out     (99h),a
+        ld      a,80h+14
+        out     (99h),a
+.msx1:  ld      a,l
+        out     (99h),a
+        ld      a,h
+        and     3Fh
+        out     (99h),a
+        ex      de,hl
+.l:     in      a,(98h)
+        ld      (hl),a
+        inc     hl
+        dec     bc
+        ld      a,b
+        or      c
+        jr      nz,.l
+        ei
+        ret
+
+;--- Write BC bytes from DE to VRAM at HL (below 16K)
+VRAM_WRITE:
+        push    bc
+        push    de
+        push    hl
+        ld      a,(EXPTBL)
+        ld      hl,002Dh
+        call    RDSLT
+        pop     hl
+        pop     de
+        pop     bc
+        di
+        or      a
+        jr      z,.msx1
+        xor     a
+        out     (99h),a
+        ld      a,80h+14
+        out     (99h),a
+.msx1:  ld      a,l
+        out     (99h),a
+        ld      a,h
+        and     3Fh
+        or      40h                     ; write
+        out     (99h),a
+        ex      de,hl
+.l:     ld      a,(hl)
+        out     (98h),a
+        inc     hl
+        dec     bc
+        ld      a,b
+        or      c
+        jr      nz,.l
+        ei
+        ret
+
+;--- Send frame type A with BC bytes at HL. Drops the connection on failure.
+SEND_FRAME:
+        ld      (FRAME),a
+        ld      (FRAME+1),bc
+        push    hl
+        push    bc
+        ld      hl,FRAME
+        ld      bc,3
+        call    TCP_PUT
+        pop     bc
+        pop     hl
+        ret     c
+        call    TCP_PUT
+        ret     c
+        ld      hl,(JIFFY)
+        ld      (T_TX),hl
+        ret
+
+;--- Send BC bytes at HL, in pieces, retrying while the buffer is full
+TCP_PUT:
+        ld      de,(JIFFY)
+        ld      (T_START),de
+.next:  ld      a,b
+        or      c
+        ret     z
+        push    hl
+        push    bc
+        ; piece = min(BC, 512)
+        ld      a,b
+        cp      2
+        jr      c,.small
+        ld      bc,512
+.small: push    bc
+        ex      de,hl                   ; DE = data
+        ld      h,b
+        ld      l,c                     ; HL = length
+        ld      a,(CONN)
+        ld      b,a
+        ld      c,1                     ; push
+        ld      a,TCPIP_TCP_SEND
+        call    UNAPI
+        pop     de                      ; DE = piece length
+        pop     bc
+        pop     hl
+        or      a
+        jr      z,.sent
+        cp      ERR_BUFFER
+        jr      nz,.fail
+        push    hl
+        push    bc
+        ld      a,TCPIP_WAIT
+        call    UNAPI
+        ld      hl,(T_START)
+        ld      de,T_SEND
+        add     hl,de
+        call    PASSED
+        pop     bc
+        pop     hl
+        jr      nc,.next
+.fail:  call    DROP_CONN
+        scf
+        ret
+.sent:  add     hl,de
+        push    hl
+        ld      h,b
+        ld      l,c
+        or      a
+        sbc     hl,de
+        ld      b,h
+        ld      c,l
+        pop     hl
+        jr      .next
+
+;--- CY if JIFFY has reached HL
+PASSED:
+        ex      de,hl
+        ld      hl,(JIFFY)
+        or      a
+        sbc     hl,de                   ; JIFFY - target
+        ld      a,h
+        cpl
+        rla                             ; CY = (JIFFY - target) >= 0
+        ret
+
+;==============================================================================
+; UNAPI
+;==============================================================================
+
+FIND_UNAPI:
+        ld      hl,S_TCPIP2
+        ld      de,ARG
+        ld      bc,7
+        ldir
+        ld      de,2222h
+        ld      a,1
+        call    EXTBIO
+        ld      (USLOT),a
+        ld      a,b
+        ld      (USEG),a
+        ld      (UENTRY),hl
+        ld      (UDIRECT+1),hl
+        ld      a,h
+        cp      0C0h
+        ld      a,3
+        jr      nc,.set
+        ld      a,(USEG)
+        cp      0FFh
+        ld      a,1
+        jr      z,.set
+        ld      de,2222h
+        ld      hl,0
+        ld      a,0FFh
+        call    EXTBIO
+        ld      a,h
+        or      l
+        scf
+        ret     z
+        ld      (UHELPER+1),hl
+        ld      a,2
+.set:   ld      (UMODE),a
+        or      a
+        ret
+
+UNAPI:
+        push    af
+        ld      a,(UMODE)
+        cp      2
+        jr      z,URAM
+        cp      1
+        jr      z,UROM
+        pop     af
+UDIRECT:
+        jp      0
+UROM:   pop     af
+        ld      iy,(USEG)
+        ld      ix,(UENTRY)
+        jp      CALSLT
+URAM:   pop     af
+        ld      iy,(USEG)
+        ld      ix,(UENTRY)
+UHELPER:
+        jp      0
+
+S_TCPIP2:       db      "TCP/IP",0
+S_MAGIC:        db      "MSXD!"
+S_HELLO:        db      "MSXR 0.1"
+S_HELLO_LEN:    equ     $-S_HELLO
+
+SEG_END:
+        .dephase
+SEG_LEN:        equ     SEG_END-SEG_START
+
+BIN_END:

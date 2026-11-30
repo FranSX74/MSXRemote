@@ -187,6 +187,7 @@ class State:
         self.started = time.time()
         self.ap = {"configured": bool(cfg["ap"].get("ifname")), "active": False, "ip": None, "error": None}
         self.port = cfg["port"]
+        self.remote = Remote(self)
         self._dirty = threading.Event()
         self.write()
 
@@ -210,6 +211,7 @@ class State:
                     "ip": self.msx_ip, "name": self.msx_name,
                     "seen": self.msx_seen or None,
                 },
+                "remote": self.remote.public(),
                 "queue": [i.public() for i in self.queue],
                 "history": [i.public() for i in self.history],
                 "time": now,
@@ -428,6 +430,166 @@ class Handler(BaseHTTPRequestHandler):
 
 # ---------------------------------------------------------------- announce + control
 
+# ---------------------------------------------------------------- remote
+# MSXR, the resident agent, opens a persistent TCP connection to port+2.
+# Frames both ways: type (1 byte), length (2 bytes LE), payload.
+#   PC -> MSX: K keys, S read screen, P ping, A heartbeat answer
+#   MSX -> PC: H hello/heartbeat, k keys typed, S screen, P pong
+
+# Screen bytes to text: ASCII as is, the rest as a neutral mark.
+MSX_CHARS = {0x17: "─", 0x16: "│", 0x18: "┌", 0x19: "┐", 0x1A: "└", 0x1B: "┘", 0x15: "┼", 0xFF: "█"}
+KEY_CHUNK = 200
+REMOTE_DEAD = 12.0
+
+
+def msx_text(b):
+    return "".join(chr(c) if 32 <= c < 127 else MSX_CHARS.get(c, "·") for c in b)
+
+
+class Remote:
+    def __init__(self, state):
+        self.state = state
+        self.cond = threading.Condition()
+        self.sock = None
+        self.ip = None
+        self.hello = None
+        self.seen = 0.0
+        self.keys = bytearray()
+        self.credit = True
+        self.screen = None
+        self.screen_seq = 0
+        self.pong_seq = 0
+
+    def connected(self):
+        return self.sock is not None and time.time() - self.seen < REMOTE_DEAD
+
+    def public(self):
+        return {"connected": self.connected(), "ip": self.ip, "agent": self.hello}
+
+    def serve(self, bind, port, stop):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind((bind, port))
+        srv.listen(2)
+        srv.settimeout(1.0)
+        while not stop.is_set():
+            try:
+                conn, addr = srv.accept()
+            except socket.timeout:
+                continue
+            conn.settimeout(1.0)
+            with self.cond:
+                old, self.sock = self.sock, conn
+                self.ip, self.seen = addr[0], time.time()
+                self.keys.clear()
+                self.credit = True
+            if old:
+                old.close()
+            self.state.log(f"remoto: conectado {addr[0]}")
+            self.state.touch()
+            threading.Thread(target=self.reader, args=(conn, stop), daemon=True).start()
+        srv.close()
+
+    def reader(self, conn, stop):
+        buf = bytearray()
+        try:
+            while not stop.is_set() and conn is self.sock:
+                if time.time() - self.seen > REMOTE_DEAD:
+                    break
+                try:
+                    data = conn.recv(4096)
+                except socket.timeout:
+                    continue
+                if not data:
+                    break
+                buf += data
+                while len(buf) >= 3:
+                    n = buf[1] | buf[2] << 8
+                    if len(buf) < 3 + n:
+                        break
+                    kind, payload = chr(buf[0]), bytes(buf[3:3 + n])
+                    del buf[:3 + n]
+                    self.frame(kind, payload)
+        except OSError:
+            pass
+        with self.cond:
+            if conn is self.sock:
+                self.sock = None
+                self.cond.notify_all()
+        conn.close()
+        self.state.log("remoto: desconectado")
+        self.state.touch()
+
+    def frame(self, kind, payload):
+        with self.cond:
+            self.seen = time.time()
+            if kind == "H":
+                self.hello = payload.decode("ascii", "replace")
+                try:
+                    self._send("A")  # keeps the MSX from thinking we are gone
+                except OSError:
+                    pass
+            elif kind == "k":
+                self.credit = True
+                self._push_keys()
+            elif kind == "S":
+                self.screen = payload
+                self.screen_seq += 1
+            elif kind == "P":
+                self.pong_seq += 1
+            self.cond.notify_all()
+
+    def _send(self, kind, payload=b""):
+        sock = self.sock
+        if sock is None:
+            raise RuntimeError("el MSX remoto no está conectado")
+        sock.sendall(kind.encode() + len(payload).to_bytes(2, "little") + payload)
+
+    def _push_keys(self):
+        if self.credit and self.keys and self.sock:
+            chunk = bytes(self.keys[:KEY_CHUNK])
+            del self.keys[:KEY_CHUNK]
+            self.credit = False
+            self._send("K", chunk)
+
+    def type(self, data, wait=30.0):
+        with self.cond:
+            if not self.connected():
+                raise RuntimeError("el MSX remoto no está conectado")
+            self.keys += data
+            self._push_keys()
+            end = time.time() + wait
+            while (self.keys or not self.credit) and self.sock and time.time() < end:
+                self.cond.wait(0.5)
+            return not self.keys and self.credit
+
+    def read_screen(self, wait=8.0):
+        with self.cond:
+            if not self.connected():
+                raise RuntimeError("el MSX remoto no está conectado")
+            seq = self.screen_seq
+            self._send("S")
+            end = time.time() + wait
+            while self.screen_seq == seq and self.sock and time.time() < end:
+                self.cond.wait(0.5)
+            if self.screen_seq == seq:
+                raise RuntimeError("el MSX no contesta (¿está ocupado fuera del Ok?)")
+            return decode_screen(self.screen)
+
+
+def decode_screen(p):
+    mode, width, rows, cx, cy, stride = p[:6]
+    out = {"mode": mode, "width": width, "rows": rows, "cursor": [cx, cy], "lines": []}
+    if stride:
+        # narrow WIDTH in SCREEN 0 is centred in the 40/80 column name table
+        left = (stride - width + 1) // 2 if mode in (0, 1) and width < stride else 0
+        text = p[6:]
+        for r in range(rows):
+            line = text[r * stride:(r + 1) * stride][left:left + width]
+            out["lines"].append(msx_text(line).rstrip())
+    return out
+
+
 def announcer(state, stop, loopback_only=False):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -482,18 +644,25 @@ def control_loop(state, stop):
             conn, _ = srv.accept()
         except socket.timeout:
             continue
-        with conn:
-            try:
-                req = json.loads(conn.makefile().readline())
-                res = handle_command(state, req, stop)
-            except Exception as e:  # report every failure to the client
-                res = {"ok": False, "error": str(e)}
-            conn.sendall((json.dumps(res) + "\n").encode())
+        threading.Thread(target=control_client, args=(state, conn, stop), daemon=True).start()
     srv.close()
     try:
         os.unlink(SOCK_FILE)
     except FileNotFoundError:
         pass
+
+
+def control_client(state, conn, stop):
+    with conn:
+        try:
+            req = json.loads(conn.makefile().readline())
+            res = handle_command(state, req, stop)
+        except Exception as e:  # report every failure to the client
+            res = {"ok": False, "error": str(e)}
+        try:
+            conn.sendall((json.dumps(res) + "\n").encode())
+        except OSError:
+            pass
 
 
 def handle_command(state, req, stop):
@@ -509,6 +678,17 @@ def handle_command(state, req, stop):
         return {"ok": True}
     if cmd == "status":
         return {"ok": True, "state": state.snapshot()}
+    if cmd == "remote":
+        r = state.remote
+        op = req.get("op")
+        if op == "screen":
+            return {"ok": True, "screen": r.read_screen()}
+        if op == "type":
+            done = r.type(req.get("text", "").encode("latin-1", "replace"), float(req.get("wait", 30)))
+            return {"ok": True, "typed": done}
+        if op == "info":
+            return {"ok": True, "remote": r.public()}
+        return {"ok": False, "error": f"operación remota desconocida: {op}"}
     if cmd == "quit":
         stop.set()
         return {"ok": True}
@@ -545,7 +725,8 @@ def cmd_serve(args):
     stop = threading.Event()
     threads = [threading.Thread(target=state.writer_loop, args=(stop,), daemon=True),
                threading.Thread(target=control_loop, args=(state, stop), daemon=True),
-               threading.Thread(target=httpd.serve_forever, daemon=True)]
+               threading.Thread(target=httpd.serve_forever, daemon=True),
+               threading.Thread(target=state.remote.serve, args=(args.bind, cfg["port"] + 2, stop), daemon=True)]
     if cfg["announce"]:
         threads.append(threading.Thread(target=announcer, args=(state, stop, args.bind.startswith("127.")), daemon=True))
     for t in threads:
@@ -611,6 +792,30 @@ def cmd_status(args):
         print(f"  {i['id']:>4} {i['status']:<8} {i['name']:<12} {i['done']}/{i['size']}  {i['path']}")
     for i in st["history"][:5]:
         print(f"  {i['id']:>4} {i['status']:<8} {i['name']:<12} {i['size']}")
+
+
+def cmd_remote(args):
+    if args.op == "screen":
+        sc = call({"cmd": "remote", "op": "screen"})["screen"]
+        if args.json:
+            print(json.dumps(sc))
+            return
+        if not sc["lines"]:
+            print(f"(SCREEN {sc['mode']}: no es un modo de texto)")
+        lines = sc["lines"]
+        while lines and not lines[-1]:
+            lines = lines[:-1]
+        print("\n".join(lines))
+    elif args.op == "type":
+        text = " ".join(args.text)
+        if not args.raw:
+            text = text.encode("latin-1", "backslashreplace").decode("unicode_escape")
+        text = text.replace("\r\n", "\r").replace("\n", "\r")
+        res = call({"cmd": "remote", "op": "type", "text": text, "wait": args.wait})
+        if not res["typed"]:
+            sys.exit("msxdrop: el MSX no ha tecleado todo todavía (¿está ejecutando algo?)")
+    elif args.op == "info":
+        print(json.dumps(call({"cmd": "remote", "op": "info"})["remote"]))
 
 
 def cmd_send(args):
@@ -716,6 +921,14 @@ def main():
     s.set_defaults(func=cmd_resend)
 
     sub.add_parser("clear", help="vaciar el historial").set_defaults(func=cmd_clear)
+
+    s = sub.add_parser("remote", help="manejar el MSX que tiene MSXR cargado")
+    s.add_argument("op", choices=["screen", "type", "info"])
+    s.add_argument("text", nargs="*", help="para type: texto; \\n o \\r = Enter")
+    s.add_argument("--raw", action="store_true", help="type: no interpretar \\n, \\t...")
+    s.add_argument("--wait", type=float, default=30.0, help="type: segundos máximos de espera")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_remote)
 
     s = sub.add_parser("setup-ap", help="crear la red wifi de 2,4 GHz en el adaptador USB")
     s.add_argument("--ifname")
