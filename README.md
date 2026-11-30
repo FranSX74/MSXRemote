@@ -19,7 +19,7 @@ Para que sea fiable aunque el ESP vaya justo:
 - **El MSX siempre abre la conexión.** No hace falta que el ESP acepte conexiones entrantes.
 - **Trozos con CRC.** El archivo llega por trozos (4 KB por defecto). Cada trozo lleva un CRC-16 y, si llega mal o incompleto, se pide otra vez (hasta 12 veces, con esperas crecientes).
 - **Nada a medias en el disco.** El MSX escribe en `MSXDROP.$$$` y solo al terminar lo renombra. Si algo falla, borra el temporal. Después vacía los búferes de DOS para que puedas apagar en cuanto vea `OK`.
-- **No pisa lo que ya tienes.** Si el archivo ya existe en el MSX, no lo sobrescribe y el panel ofrece "Reenviar y sobrescribir".
+- **No pisa lo que ya tienes sin preguntar.** Si el archivo ya existe, el MSX pregunta `Sobrescribir? (S/N)`. Si nadie responde en 15 segundos, no lo sobrescribe, y el panel ofrece "Reenviar y sobrescribir".
 - **Nombres 8.3 desde el PC.** El PC convierte los nombres a 8.3 (sin acentos, `~1` si hay choque) y los pide por número, nunca por nombre.
 
 ## Instalación en el PC

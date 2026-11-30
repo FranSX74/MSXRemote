@@ -57,6 +57,7 @@ DEF_CHUNK:      equ     4096
 MAX_TRIES:      equ     12
 T_CONNECT:      equ     300             ; jiffies (5 s at 60 Hz, 6 s at 50 Hz)
 T_IDLE:         equ     300             ; max silence while receiving
+T_ASK:          equ     900             ; overwrite question (under SEEN_TIMEOUT)
 T_DISCOVER:     equ     180
 T_POLL:         equ     50
 
@@ -222,10 +223,14 @@ RECV_FILE:
         call    BDOS
         or      a
         jr      nz,.new
-        ld      de,S_EXISTS
+        call    ASK_OVERWRITE
+        jr      nc,.yes
+        ld      de,S_KEEP
         call    PRINT
         ld      hl,R_EXIST
         jp      REPORT
+.yes:   ld      a,'O'                   ; the rename deletes the old file
+        ld      (FFLAG),a
 
 .new:
         ld      de,TMPNAME
@@ -1047,6 +1052,41 @@ PAUSE:
         or      1
         ret
 
+;--- Ask whether to overwrite an existing file. The network keeps running.
+;    NC = yes (S), C = no (N, ESC or no answer in T_ASK jiffies).
+ASK_OVERWRITE:
+        ld      de,S_EXISTS
+        call    PRINT
+        ld      hl,T_ASK
+        call    TIMER_START
+.l:     call    TCP_WAIT
+        ld      c,_CONST
+        call    BDOS
+        or      a
+        jr      z,.t
+        ld      c,_INNOE
+        call    BDOS
+        and     0DFh                    ; upper case (ESC stays 1Bh)
+        cp      'S'
+        jr      z,.yes
+        cp      'N'
+        jr      z,.no
+        cp      27
+        jr      z,.no
+.t:     call    TIMER_OUT
+        jr      nc,.l
+        ld      a,'N'
+.no:    ld      a,'N'
+        call    .echo
+        scf
+        ret
+.yes:   call    .echo
+        or      a
+        ret
+.echo:  ld      e,a
+        call    PUTCH
+        jp      CRLF
+
 ;--- Z if ESC is pressed
 CHECK_ESC:
         ld      c,_CONST
@@ -1483,7 +1523,8 @@ S_BYTES:        db      " bytes)",13,10,"$"
 S_OF:           db      " / $"
 S_RETRIES:      db      "  reintentos: $"
 S_OK:           db      "  OK",13,10,"$"
-S_EXISTS:       db      "  Ya existe: no se sobrescribe.",13,10,"$"
+S_EXISTS:       db      "  Ya existe. Sobrescribir? (S/N) $"
+S_KEEP:         db      "  No se sobrescribe.",13,10,"$"
 S_CANCEL:       db      13,10,"  Cancelado en el PC.",13,10,"$"
 S_NETERR:       db      13,10,"  Fallo de red: archivo descartado.",13,10,"$"
 S_DISKERR:      db      13,10,"  Error de disco: archivo descartado.",13,10,"$"

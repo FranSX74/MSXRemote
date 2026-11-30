@@ -19,7 +19,7 @@ $fat put "$here/../msx/build/MSXDROP.COM" MSXDROP.COM
 
 export XDG_RUNTIME_DIR=$run/rt
 mkdir -p "$XDG_RUNTIME_DIR"
-setsid "$msxdrop" serve --no-ap -v "$@" > "$run/server.log" 2>&1 &
+setsid "$msxdrop" serve --no-ap --bind 127.0.0.1 -v "$@" > "$run/server.log" 2>&1 &
 sleep 1
 if [[ ! -S $XDG_RUNTIME_DIR/msxdrop/control.sock ]]; then
   echo "el servidor no arranca:"; cat "$run/server.log"; exit 99

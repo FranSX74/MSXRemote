@@ -428,15 +428,17 @@ class Handler(BaseHTTPRequestHandler):
 
 # ---------------------------------------------------------------- announce + control
 
-def announcer(state, stop):
+def announcer(state, stop, loopback_only=False):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     name = socket.gethostname()[:16].encode("ascii", "replace")
     msg = b"MSXD!" + state.port.to_bytes(2, "little") + name
     while not stop.wait(1.0):
         # 127.255.255.255 reaches emulators (openMSX UnapiNet) on this same PC
-        targets = {"255.255.255.255", "127.255.255.255"}
-        for a in local_addresses():
+        targets = {"127.255.255.255"}
+        if not loopback_only:
+            targets.add("255.255.255.255")
+        for a in ([] if loopback_only else local_addresses()):
             ip = a["ip"].split(".")
             targets.add(".".join(ip[:3] + ["255"]))
         for t in targets:
@@ -545,7 +547,7 @@ def cmd_serve(args):
                threading.Thread(target=control_loop, args=(state, stop), daemon=True),
                threading.Thread(target=httpd.serve_forever, daemon=True)]
     if cfg["announce"]:
-        threads.append(threading.Thread(target=announcer, args=(state, stop), daemon=True))
+        threads.append(threading.Thread(target=announcer, args=(state, stop, args.bind.startswith("127.")), daemon=True))
     for t in threads:
         t.start()
     import signal
