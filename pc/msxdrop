@@ -654,6 +654,7 @@ def cmd_setup_ap(args):
               "autoconnect", "no", "ssid", ap["ssid"],
               "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
               "802-11-wireless.channel", str(ap["channel"]),
+              "802-11-wireless.powersave", "2",  # rtw88 (RTL88x2BU) sends no beacons otherwise
               "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.proto", "rsn",
               "wifi-sec.pairwise", "ccmp", "wifi-sec.group", "ccmp", "wifi-sec.psk", ap["psk"],
               "ipv4.method", "shared", "ipv4.addresses", "10.42.0.1/24", "ipv6.method", "disabled")
