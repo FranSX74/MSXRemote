@@ -27,8 +27,18 @@ Panel {
   readonly property var current: queue.length > 0 && queue[0].status === "sending" ? queue[0] : null
   readonly property int percent: current && current.size > 0 ? Math.floor(100 * current.done / current.size) : 0
 
-  // MSX logo with a download arrow over the S (msx-drop.svg, white on transparent).
-  readonly property real logoRatio: 455 / 162
+  // Bar icon, white on transparent, painted in the bar colour.
+  //   logo:  MSX logo with a download arrow over the S
+  //   lens:  a drop with the MSX logo seen through it
+  //   steam: a thin MSX logo over a drop
+  readonly property string iconStyle: "lens"
+  readonly property var icons: ({
+    logo:  { source: "msx-drop.svg",       ratio: 455 / 162 },
+    lens:  { source: "msx-drop-lens.png",  ratio: 89 / 128 },
+    steam: { source: "msx-drop-steam.png", ratio: 89 / 128 }
+  })
+  readonly property var icon: icons[iconStyle] || icons.logo
+  readonly property real logoRatio: icon.ratio
 
   function refresh() {
     if (!statusProc.running) statusProc.running = true
@@ -125,7 +135,8 @@ Panel {
     bar: root.bar
     hasVisualContent: true
     opacity: root.running ? 1.0 : 0.45
-    readonly property real logoHeight: vertical ? (Style.bar.iconSlot - Style.space(6)) / root.logoRatio : Style.bar.iconSize
+    readonly property real logoHeight: vertical ? Math.min(Style.bar.iconSize + 3, (Style.bar.iconSlot - Style.space(6)) / root.logoRatio)
+      : (root.logoRatio < 1 ? Style.bar.iconSize + 3 : Style.bar.iconSize)
     readonly property bool showPercent: root.current !== null && !vertical
     slotSize: vertical ? Style.bar.iconSlot
       : logoRow.implicitWidth + Style.space(12)
@@ -334,7 +345,7 @@ Panel {
     Image {
       id: logoMask
       anchors.fill: parent
-      source: Qt.resolvedUrl("msx-drop.svg")
+      source: Qt.resolvedUrl(root.icon.source)
       sourceSize: Qt.size(Math.ceil(width * 3), Math.ceil(height * 3))
       smooth: true
       mipmap: true
