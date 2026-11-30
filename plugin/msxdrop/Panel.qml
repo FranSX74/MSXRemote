@@ -29,13 +29,15 @@ Panel {
 
   // Bar icon, white on transparent, painted in the bar colour.
   //   logo:  MSX logo with a download arrow over the S
+  //   text:  MSX logo with DROP spelled out under it, same width
   //   lens:  a drop with the MSX logo seen through it
   //   steam: a thin MSX logo over a drop
-  readonly property string iconStyle: "lens"
+  readonly property string iconStyle: "text"
   readonly property var icons: ({
     logo:  { source: "msx-drop.svg",       ratio: 455 / 162 },
-    lens:  { source: "msx-drop-lens.png",  ratio: 89 / 128 },
-    steam: { source: "msx-drop-steam.png", ratio: 89 / 128 }
+    text:  { source: "msx-drop-text.png",  ratio: 371 / 192, height: 6 },
+    lens:  { source: "msx-drop-lens.png",  ratio: 89 / 128, height: 3 },
+    steam: { source: "msx-drop-steam.png", ratio: 89 / 128, height: 3 }
   })
   readonly property var icon: icons[iconStyle] || icons.logo
   readonly property real logoRatio: icon.ratio
@@ -135,8 +137,9 @@ Panel {
     bar: root.bar
     hasVisualContent: true
     opacity: root.running ? 1.0 : 0.45
-    readonly property real logoHeight: vertical ? Math.min(Style.bar.iconSize + 3, (Style.bar.iconSlot - Style.space(6)) / root.logoRatio)
-      : (root.logoRatio < 1 ? Style.bar.iconSize + 3 : Style.bar.iconSize)
+    // Extra height over a glyph icon: two-line and drop icons need it to stay legible.
+    readonly property real logoHeight: Math.min(Style.bar.iconSize + (root.icon.height || 0),
+      vertical ? (Style.bar.iconSlot - Style.space(6)) / root.logoRatio : 1e6)
     readonly property bool showPercent: root.current !== null && !vertical
     slotSize: vertical ? Style.bar.iconSlot
       : logoRow.implicitWidth + Style.space(12)
