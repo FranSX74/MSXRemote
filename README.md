@@ -83,6 +83,8 @@ Desde entonces, `msxdrop on` levanta la red `MSXDROP` y `msxdrop off` la apaga. 
 
 **Por qué hace falta un adaptador aparte.** La tarjeta interna (Intel AX200) solo puede ser cliente y punto de acceso a la vez si las dos redes comparten canal. Tu wifi de casa va por 5 GHz, y el MSX necesita 2,4 GHz.
 
+**Si el adaptador USB no emite bien la red** (le pasa al RTL88x2BU con el controlador rtw88): intercambia los papeles. Conecta el USB a la wifi de casa (`nmcli --ask dev wifi connect TU_RED ifname <usb>`) y crea la red del MSX en la tarjeta interna: `msxdrop setup-ap --ifname wlp4s0 --channel 6`. Mientras el servidor está encendido, el PC sale a internet por el USB.
+
 **Sin adaptador.** Conecta el MSXBook a la wifi de casa. El MSX encuentra el PC por el anuncio UDP o con `MSXDROP <ip del PC>`; el panel muestra esa IP.
 
 ## En el MSX
