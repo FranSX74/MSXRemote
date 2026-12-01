@@ -136,6 +136,8 @@ msxdrop remote run PROG.BAS       enviarlo, LOAD, RUN y mostrar la pantalla al v
 
 MSXR sigue vivo tras `CALL SYSTEM`: en el `A>` de MSX-DOS 2 el PC puede teclear y leer la pantalla, pero no pasar archivos (el núcleo de DOS está ocupado leyendo la línea). Para eso, `BASIC` y otra vez en el `Ok`. MSXR baja el techo de la memoria de DOS (HIMSAV, F349h) hasta su propio código para que ni DOS ni BASIC lo pisen.
 
+En el MSXBook (ESP con UNAPI en ROM) leer la pantalla tarda unos 0,3 s, teclear una línea otros 0,3 s, y 100 KB de ida y vuelta, unos 12 s.
+
 `test/demo.sh boot` y `test/demo.sh run` hacen una demostración completa en QblueMSX (`--slow` en `remote type` teclea como una persona).
 
 MSXR solo atiende cuando el MSX espera una tecla: en el `Ok` o en un `INPUT`. `INKEY$` no espera, así que un programa en un bucle de `INKEY$` no deja paso al PC. Mientras un programa calcula, el PC espera su turno. El MSX abre una conexión TCP al puerto 8092 del PC (el de MSXDrop + 2) y la mantiene abierta. Con ufw hay que abrirlo:
