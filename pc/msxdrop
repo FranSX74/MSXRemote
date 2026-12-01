@@ -443,6 +443,14 @@ REMOTE_CHUNK = 2048
 REMOTE_DEAD = 12.0
 
 
+class RemoteExists(RuntimeError):
+    pass
+
+
+class RemoteCancelled(RuntimeError):
+    pass
+
+
 def msx_text(b):
     return "".join(chr(c) if 32 <= c < 127 else MSX_CHARS.get(c, "·") for c in b)
 
@@ -605,7 +613,7 @@ class Remote:
             self._send("F", (b"O" if overwrite else b"-") + name83.encode("ascii") + b"\0")
             _, st = self._reply("f", 20)
             if st[0] == 1:
-                raise RuntimeError(f"{name83} ya existe en el MSX (usa -o para sobrescribir)")
+                raise RemoteExists(f"{name83} ya existe en el MSX (usa -o para sobrescribir)")
             if st[0]:
                 raise RuntimeError("error de disco en el MSX al crear el archivo")
             for off in range(0, len(data), REMOTE_CHUNK):
@@ -613,8 +621,10 @@ class Remote:
                 _, st = self._reply("d", 20)
                 if st[0]:
                     raise RuntimeError("error de disco en el MSX al escribir")
-                if progress:
-                    progress(min(off + REMOTE_CHUNK, len(data)), len(data))
+                if progress and not progress(min(off + REMOTE_CHUNK, len(data)), len(data)):
+                    self._send("C")
+                    self._reply("e", 20)
+                    raise RemoteCancelled("cancelado")
             self._send("E")
             _, st = self._reply("e", 20)
             if st[0]:
@@ -639,6 +649,55 @@ class Remote:
             if payload[0] or len(data) != size:
                 raise RuntimeError(f"lectura incompleta en el MSX ({len(data)} de {size} bytes)")
             return bytes(data)
+
+
+def remote_deliver(state, stop):
+    """Hand queued files to MSXR when the MSX is in BASIC with the agent loaded."""
+    while not stop.wait(0.5):
+        r = state.remote
+        if not r.connected():
+            continue
+        with state.lock:
+            item = state.queue[0] if state.queue and state.queue[0].status == "queued" else None
+            if item:
+                item.status = "sending"
+                state.log("remoto: start", item.name, item.size)
+                state.touch()
+        if not item:
+            continue
+
+        def progress(done, total, item=item):
+            item.done = done
+            state.touch()
+            return item in state.queue
+
+        try:
+            r.put_file(item.data, item.name, item.overwrite, progress)
+            result = "ok"
+        except RemoteExists:
+            result = "exist"
+        except RemoteCancelled:
+            continue
+        except Exception as e:  # network or disk: the file goes back to the queue
+            state.log("remoto:", e)
+            with state.lock:
+                if item in state.queue:
+                    item.status = "queued"
+                    item.retries += 1
+                    if item.retries > 3:
+                        state.finish(item, "err")
+                        notify("Fallo al enviar al MSX", f"{item.name} ({e})", critical=True)
+            continue
+        with state.lock:
+            if item not in state.queue:
+                continue
+            if result == "ok":
+                item.done = item.size
+                state.finish(item, "ok")
+                notify("Enviado al MSX", f"{item.name} ({human(item.size)})")
+            else:
+                state.finish(item, "exist")
+                notify("Ya existe en el MSX", f"{item.name}: reenvía con sobrescribir", critical=True)
 
 
 def decode_screen(p):
@@ -813,7 +872,8 @@ def cmd_serve(args):
     threads = [threading.Thread(target=state.writer_loop, args=(stop,), daemon=True),
                threading.Thread(target=control_loop, args=(state, stop), daemon=True),
                threading.Thread(target=httpd.serve_forever, daemon=True),
-               threading.Thread(target=state.remote.serve, args=(args.bind, cfg["port"] + 2, stop), daemon=True)]
+               threading.Thread(target=state.remote.serve, args=(args.bind, cfg["port"] + 2, stop), daemon=True),
+               threading.Thread(target=remote_deliver, args=(state, stop), daemon=True)]
     if cfg["announce"]:
         threads.append(threading.Thread(target=announcer, args=(state, stop, args.bind.startswith("127.")), daemon=True))
     for t in threads:

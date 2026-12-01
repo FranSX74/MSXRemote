@@ -68,6 +68,12 @@ for f in zero one k2 k100; do
   python3 -c "import sys,os; a,b=map(float,sys.argv[1:3]); n=os.path.getsize(sys.argv[3]); print(f'      {n} B en {b-a:.2f} s')" "$t0" "$t1" "$run/files/$f.bin"
 done
 "$msxdrop" remote put "$run/files/one.bin" "ONE.BIN" && { echo "FALLO: sobrescribe sin -o"; fails=$((fails + 1)); } || echo "OK    no sobrescribe sin -o"
+# the normal queue (bar panel, msxdrop send) goes through MSXR too
+head -c 30000 /dev/urandom > "$run/files/cola.dat"
+"$msxdrop" send "$run/files/cola.dat" > /dev/null
+for _ in $(seq 30); do "$msxdrop" status | grep -q ' ok .*COLA.DAT' && break; sleep 1; done
+"$msxdrop" remote get COLA.DAT "$run/back/cola.dat" > /dev/null
+if cmp -s "$run/files/cola.dat" "$run/back/cola.dat"; then echo "OK    cola por MSXR"; else echo "FALLO cola por MSXR"; fails=$((fails + 1)); fi
 printf '10 CLS\r\n20 FOR I=1 TO 5\r\n30 PRINT "CUADRADO";I;"=";I*I\r\n40 NEXT\r\n' > "$run/files/cuad.bas"
 "$msxdrop" remote run "$run/files/cuad.bas" > "$run/run.txt"
 echo "--- remote run"; cat "$run/run.txt"
