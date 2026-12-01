@@ -439,6 +439,7 @@ class Handler(BaseHTTPRequestHandler):
 # Screen bytes to text: ASCII as is, the rest as a neutral mark.
 MSX_CHARS = {0x17: "─", 0x16: "│", 0x18: "┌", 0x19: "┐", 0x1A: "└", 0x1B: "┘", 0x15: "┼", 0xFF: "█"}
 KEY_CHUNK = 200
+REMOTE_CHUNK = 2048
 REMOTE_DEAD = 12.0
 
 
@@ -459,6 +460,8 @@ class Remote:
         self.screen = None
         self.screen_seq = 0
         self.pong_seq = 0
+        self.replies = []          # file transfer frames: (kind, payload)
+        self.xfer_lock = threading.Lock()
 
     def connected(self):
         return self.sock is not None and time.time() - self.seen < REMOTE_DEAD
@@ -537,6 +540,8 @@ class Remote:
                 self.screen_seq += 1
             elif kind == "P":
                 self.pong_seq += 1
+            elif kind in "fdeuDZ":
+                self.replies.append((kind, payload))
             self.cond.notify_all()
 
     def _send(self, kind, payload=b""):
@@ -575,6 +580,65 @@ class Remote:
             if self.screen_seq == seq:
                 raise RuntimeError("el MSX no contesta (¿está ocupado fuera del Ok?)")
             return decode_screen(self.screen)
+
+
+    def _reply(self, kinds, wait):
+        """Next transfer frame (kind in kinds); the caller holds self.cond."""
+        end = time.time() + wait
+        while True:
+            if self.replies:
+                kind, payload = self.replies.pop(0)
+                if kind in kinds:
+                    return kind, payload
+                continue
+            if not self.sock:
+                raise RuntimeError("el MSX remoto se ha desconectado")
+            if time.time() > end:
+                raise RuntimeError("el MSX no contesta (¿está ocupado fuera del Ok?)")
+            self.cond.wait(0.5)
+
+    def put_file(self, data, name83, overwrite=False, progress=None):
+        with self.xfer_lock, self.cond:
+            if not self.connected():
+                raise RuntimeError("el MSX remoto no está conectado")
+            self.replies.clear()
+            self._send("F", (b"O" if overwrite else b"-") + name83.encode("ascii") + b"\0")
+            _, st = self._reply("f", 20)
+            if st[0] == 1:
+                raise RuntimeError(f"{name83} ya existe en el MSX (usa -o para sobrescribir)")
+            if st[0]:
+                raise RuntimeError("error de disco en el MSX al crear el archivo")
+            for off in range(0, len(data), REMOTE_CHUNK):
+                self._send("D", data[off:off + REMOTE_CHUNK])
+                _, st = self._reply("d", 20)
+                if st[0]:
+                    raise RuntimeError("error de disco en el MSX al escribir")
+                if progress:
+                    progress(min(off + REMOTE_CHUNK, len(data)), len(data))
+            self._send("E")
+            _, st = self._reply("e", 20)
+            if st[0]:
+                raise RuntimeError("error de disco en el MSX al cerrar el archivo")
+
+    def get_file(self, name83):
+        with self.xfer_lock, self.cond:
+            if not self.connected():
+                raise RuntimeError("el MSX remoto no está conectado")
+            self.replies.clear()
+            self._send("U", name83.encode("ascii") + b"\0")
+            _, st = self._reply("u", 20)
+            if st[0]:
+                raise RuntimeError(f"{name83} no existe en el MSX")
+            size = int.from_bytes(st[1:5], "little")
+            data = bytearray()
+            while True:
+                kind, payload = self._reply("DZ", 20)
+                if kind == "Z":
+                    break
+                data += payload
+            if payload[0] or len(data) != size:
+                raise RuntimeError(f"lectura incompleta en el MSX ({len(data)} de {size} bytes)")
+            return bytes(data)
 
 
 def decode_screen(p):
@@ -688,11 +752,34 @@ def handle_command(state, req, stop):
             return {"ok": True, "typed": done}
         if op == "info":
             return {"ok": True, "remote": r.public()}
+        if op == "put":
+            path = req["path"]
+            if os.path.getsize(path) > MAX_FILE:
+                raise RuntimeError("archivo demasiado grande")
+            with open(path, "rb") as f:
+                data = f.read()
+            name = req.get("name") or to_83(os.path.basename(path), set())
+            r.put_file(data, name.upper(), bool(req.get("overwrite")))
+            return {"ok": True, "name": name.upper(), "size": len(data)}
+        if op == "get":
+            data = r.get_file(req["name"].upper())
+            with open(req["dest"], "wb") as f:
+                f.write(data)
+            return {"ok": True, "size": len(data)}
         return {"ok": False, "error": f"operación remota desconocida: {op}"}
     if cmd == "quit":
         stop.set()
         return {"ok": True}
     return {"ok": False, "error": f"orden desconocida: {cmd}"}
+
+
+def call_raw(req):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(SOCK_FILE)
+    s.sendall((json.dumps(req) + "\n").encode())
+    res = json.loads(s.makefile().readline())
+    s.close()
+    return res
 
 
 def call(req):
@@ -816,6 +903,36 @@ def cmd_remote(args):
             sys.exit("msxdrop: el MSX no ha tecleado todo todavía (¿está ejecutando algo?)")
     elif args.op == "info":
         print(json.dumps(call({"cmd": "remote", "op": "info"})["remote"]))
+    elif args.op == "put":
+        if not args.text:
+            sys.exit("msxdrop: remote put ARCHIVO [NOMBRE.EXT]")
+        res = call({"cmd": "remote", "op": "put", "path": os.path.abspath(args.text[0]),
+                    "name": args.text[1] if len(args.text) > 1 else None, "overwrite": args.overwrite})
+        print(f"{res['name']}: {res['size']} bytes")
+    elif args.op == "get":
+        if not args.text:
+            sys.exit("msxdrop: remote get NOMBRE.EXT [DESTINO]")
+        dest = os.path.abspath(args.text[1] if len(args.text) > 1 else args.text[0].lower())
+        res = call({"cmd": "remote", "op": "get", "name": args.text[0], "dest": dest})
+        print(f"{dest}: {res['size']} bytes")
+    elif args.op == "run":
+        # send an ASCII BASIC program, LOAD and RUN it, show the screen when it is back at Ok
+        if not args.text:
+            sys.exit("msxdrop: remote run PROGRAMA.BAS")
+        name = to_83(os.path.basename(args.text[0]), set())
+        call({"cmd": "remote", "op": "put", "path": os.path.abspath(args.text[0]), "name": name, "overwrite": True})
+        call({"cmd": "remote", "op": "type", "text": f'LOAD"{name}"\rRUN\r', "wait": 30})
+        deadline = time.time() + args.wait
+        while True:
+            try:
+                sc = call_raw({"cmd": "remote", "op": "screen"})
+                if sc.get("ok"):
+                    print("\n".join(l for l in sc["screen"]["lines"]).rstrip())
+                    return
+            except OSError:
+                pass
+            if time.time() > deadline:
+                sys.exit("msxdrop: el programa sigue en marcha (o espera algo que no es una tecla)")
 
 
 def cmd_send(args):
@@ -923,7 +1040,8 @@ def main():
     sub.add_parser("clear", help="vaciar el historial").set_defaults(func=cmd_clear)
 
     s = sub.add_parser("remote", help="manejar el MSX que tiene MSXR cargado")
-    s.add_argument("op", choices=["screen", "type", "info"])
+    s.add_argument("op", choices=["screen", "type", "info", "put", "get", "run"])
+    s.add_argument("-o", "--overwrite", action="store_true", help="put: sobrescribir en el MSX")
     s.add_argument("text", nargs="*", help="para type: texto; \\n o \\r = Enter")
     s.add_argument("--raw", action="store_true", help="type: no interpretar \\n, \\t...")
     s.add_argument("--wait", type=float, default=30.0, help="type: segundos máximos de espera")

@@ -26,6 +26,16 @@ RDSLT:          equ     000Ch
 CALSLT:         equ     001Ch
 CHPUT:          equ     00A2h
 EXTBIO:         equ     0FFCAh
+BDOS_B:         equ     0F37Dh
+_OPEN:          equ     43h
+_FFIRST:        equ     40h
+_CREATE:        equ     44h
+_CLOSE:         equ     45h
+_READ:          equ     48h
+_WRITE:         equ     49h
+_DELETE:        equ     4Dh
+_RENAME:        equ     4Eh
+_FLUSH:         equ     5Fh
 H_CHGE:         equ     0FDC2h
 HIMEM:          equ     0FC4Ah
 ARG:            equ     0F847h
@@ -398,13 +408,15 @@ KDUE:           db      0
 FRAME:          ds      3               ; header of the frame being sent
 
 ; --- buffers after the image (uninitialised)
-RXBUF:          equ     0A000h          ; 1 KB
-RXMAX:          equ     1024
-PEND:           equ     0A400h          ; 1 KB of keys to type
+RXBUF:          equ     0A000h          ; 4 KB: a 2 KB data frame fits twice
+RXMAX:          equ     4096
+PEND:           equ     0B000h          ; 1 KB of keys to type
 PENDMAX:        equ     1024
-UDPBUF:         equ     0A800h          ; 64
-PBLK:           equ     0A840h          ; TCP_OPEN parameters
-SCRBUF:         equ     0A900h          ; 6 + 80*27
+UDPBUF:         equ     0B400h          ; 64
+PBLK:           equ     0B440h          ; TCP_OPEN parameters
+FIB:            equ     0B480h          ; 64
+SCRBUF:         equ     0B500h          ; 6 + 80*27; also the upload buffer
+UPCHUNK:        equ     2048
 
 ;--- Entry from the stub: serve the PC until a key is waiting
 POLL:
@@ -424,10 +436,22 @@ POLL:
         jr      nz,.out
         call    CUR_SHOW                ; CHGET draws it only after this hook
 .loop:  call    FEED_KEYS
+        ld      a,(XFER)
+        or      a
+        jr      nz,.xfer                ; a key must not cut a file in half
         call    KEY_WAITING
         jr      nz,.done
-        call    NET_STEP
+.net:   call    NET_STEP
         jr      .loop
+.xfer:  ld      hl,(T_XFER)
+        ld      de,T_DEAD
+        add     hl,de
+        call    PASSED
+        call    c,XFER_ABORT
+        ld      a,(NSTATE)
+        cp      3
+        call    nz,XFER_ABORT           ; connection lost
+        jr      .net
 .done:  call    CUR_HIDE
 .out:   xor     a
         ld      (BUSY),a
@@ -819,6 +843,16 @@ PARSE:
 HANDLE:
         cp      'K'
         jr      z,H_KEYS
+        cp      'F'
+        jp      z,H_FILE
+        cp      'D'
+        jp      z,H_DATA
+        cp      'E'
+        jp      z,H_END
+        cp      'C'
+        jp      z,H_CANCEL
+        cp      'U'
+        jp      z,H_UPLOAD
         cp      'S'
         jp      z,SEND_SCREEN
         cp      'P'
@@ -859,6 +893,244 @@ H_KEYS:
         ld      a,1
         ld      (KDUE),a
         ret
+
+;==============================================================================
+; Files. PC -> MSX: F flag+name, D data..., E. MSX answers f, d, e with a
+; status byte: 0 ok, 1 exists, 2 disk error, 3 no transfer.
+; MSX -> PC: U name; the MSX answers u status+size(4), D data..., Z status.
+; DOS 2 / Nextor functions are called from BASIC through F37Dh.
+;==============================================================================
+
+H_FILE:
+        push    hl
+        call    XFER_ABORT              ; a previous one, if any
+        pop     hl
+        ld      a,(hl)                  ; 'O' = overwrite
+        ld      (OVERW),a
+        inc     hl
+        ld      de,FNAME
+        ld      bc,13
+        ldir
+        xor     a
+        ld      (FNAME+12),a
+        ld      a,(OVERW)
+        cp      'O'
+        jr      z,.create
+        ld      de,FNAME
+        ld      b,0
+        ld      ix,FIB
+        ld      c,_FFIRST
+        call    DOS
+        or      a
+        ld      a,1
+        jr      z,REPLY_F               ; exists
+.create:
+        ld      de,TMPNAME
+        ld      c,_DELETE
+        call    DOS
+        ld      de,TMPNAME
+        xor     a
+        ld      b,0
+        ld      c,_CREATE
+        call    DOS
+        or      a
+        ld      a,2
+        jr      nz,REPLY_F
+        ld      a,b
+        ld      (FH),a
+        ld      a,1
+        ld      (XFER),a
+        ld      hl,(JIFFY)
+        ld      (T_XFER),hl
+        xor     a
+REPLY_F:
+        ld      b,'f'
+REPLY:
+        ld      (REPLYB),a
+        ld      a,b
+        ld      hl,REPLYB
+        ld      bc,1
+        jp      SEND_FRAME
+
+H_DATA:
+        ld      a,(XFER)
+        or      a
+        ld      a,3
+        ld      b,'d'
+        jr      z,REPLY
+        push    hl
+        push    de
+        ld      hl,(JIFFY)
+        ld      (T_XFER),hl
+        pop     hl                      ; HL = length
+        pop     de                      ; DE = data
+        ld      a,h
+        or      l
+        jr      z,.ok
+        ld      a,(FH)
+        ld      b,a
+        ld      c,_WRITE
+        call    DOS
+        or      a
+        jr      z,.ok
+        call    XFER_ABORT
+        ld      a,2
+        ld      b,'d'
+        jr      REPLY
+.ok:    xor     a
+        ld      b,'d'
+        jr      REPLY
+
+H_END:
+        ld      a,(XFER)
+        or      a
+        ld      a,3
+        ld      b,'e'
+        jr      z,REPLY
+        xor     a
+        ld      (XFER),a
+        ld      a,(FH)
+        ld      b,a
+        ld      c,_CLOSE
+        call    DOS
+        or      a
+        jr      nz,.err
+        ld      a,(OVERW)
+        cp      'O'
+        jr      nz,.ren
+        ld      de,FNAME
+        ld      c,_DELETE
+        call    DOS
+.ren:   ld      de,TMPNAME
+        ld      hl,FNAME
+        ld      c,_RENAME
+        call    DOS
+        or      a
+        jr      nz,.err
+        ld      b,0FFh
+        ld      d,0
+        ld      c,_FLUSH
+        call    DOS
+        xor     a
+        ld      b,'e'
+        jp      REPLY
+.err:   ld      de,TMPNAME
+        ld      c,_DELETE
+        call    DOS
+        ld      a,2
+        ld      b,'e'
+        jp      REPLY
+
+H_CANCEL:
+        call    XFER_ABORT
+        xor     a
+        ld      b,'e'
+        jp      REPLY
+
+;--- Close and delete the temporary file, if a transfer is open
+XFER_ABORT:
+        ld      a,(XFER)
+        or      a
+        ret     z
+        xor     a
+        ld      (XFER),a
+        ld      a,(FH)
+        ld      b,a
+        ld      c,_CLOSE
+        call    DOS
+        ld      de,TMPNAME
+        ld      c,_DELETE
+        jp      DOS
+
+;--- Send a whole file to the PC, right now
+H_UPLOAD:
+        push    hl
+        call    XFER_ABORT
+        pop     hl
+        ld      de,FNAME
+        ld      bc,13
+        ldir
+        xor     a
+        ld      (FNAME+12),a
+        ld      de,FNAME
+        ld      b,0
+        ld      ix,FIB
+        ld      c,_FFIRST
+        call    DOS
+        or      a
+        jr      nz,.nofile
+        ld      de,FNAME
+        ld      a,1                     ; read only
+        ld      c,_OPEN
+        call    DOS
+        or      a
+        jr      nz,.nofile
+        ld      a,b
+        ld      (FH),a
+        ; u: status 0 + size (FIB+21, 4 bytes)
+        xor     a
+        ld      (REPLYB),a
+        ld      hl,FIB+21
+        ld      de,REPLYB+1
+        ld      bc,4
+        ldir
+        ld      a,'u'
+        ld      hl,REPLYB
+        ld      bc,5
+        call    SEND_FRAME
+        jr      c,.close
+.rd:    ld      a,(FH)
+        ld      b,a
+        ld      de,SCRBUF
+        ld      hl,UPCHUNK
+        ld      c,_READ
+        call    DOS
+        or      a
+        jr      nz,.eof                 ; .EOF or error: stop
+        ld      b,h
+        ld      c,l
+        ld      a,'D'
+        ld      hl,SCRBUF
+        call    SEND_FRAME
+        jr      c,.close
+        jr      .rd
+.eof:   cp      0C7h                    ; .EOF
+        ld      a,0
+        jr      z,.end
+        ld      a,2
+.end:   push    af
+        ld      a,(FH)
+        ld      b,a
+        ld      c,_CLOSE
+        call    DOS
+        pop     af
+        ld      b,'Z'
+        jp      REPLY
+.close: ld      a,(FH)
+        ld      b,a
+        ld      c,_CLOSE
+        jp      DOS
+.nofile:
+        ld      a,2
+        ld      (REPLYB),a
+        ld      hl,0
+        ld      (REPLYB+1),hl
+        ld      (REPLYB+3),hl
+        ld      a,'u'
+        ld      hl,REPLYB
+        ld      bc,5
+        jp      SEND_FRAME
+
+;--- DOS function C through the Disk BASIC entry
+DOS:    jp      BDOS_B
+
+XFER:           db      0
+FH:             db      0
+OVERW:          db      0
+T_XFER:         dw      0
+REPLYB:         ds      5
+FNAME:          ds      13
+TMPNAME:        db      "MSXR.$$$",0
 
 ;--- Move pending keys into the keyboard buffer while there is room
 FEED_KEYS:

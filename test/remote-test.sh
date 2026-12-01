@@ -20,6 +20,7 @@ $fat put "$run/autoexec.bat" AUTOEXEC.BAT
 $fat put "$run/autoexec.bas" LOADR.BAS
 $fat put "$here/../msx/build/MSXR.BIN" MSXR.BIN
 
+fails=0
 export XDG_RUNTIME_DIR=$run/rt
 mkdir -p "$XDG_RUNTIME_DIR"
 setsid "$msxdrop" serve --no-ap --bind 127.0.0.1 -v > "$run/server.log" 2>&1 &
@@ -52,12 +53,31 @@ python3 -c "import sys; a,b,c=map(float,sys.argv[1:]); print(f'teclear: {b-a:.2f
 sleep 1
 "$msxdrop" remote screen | tail -4
 
+# files both ways
+mkdir -p "$run/files" "$run/back"
+: > "$run/files/zero.bin"
+printf 'x' > "$run/files/one.bin"
+head -c 2048 /dev/urandom > "$run/files/k2.bin"
+head -c 100000 /dev/urandom > "$run/files/k100.bin"
+for f in zero one k2 k100; do
+  t0=$(date +%s.%N)
+  "$msxdrop" remote put "$run/files/$f.bin" "${f^^}.BIN" -o
+  "$msxdrop" remote get "${f^^}.BIN" "$run/back/$f.bin"
+  t1=$(date +%s.%N)
+  if cmp -s "$run/files/$f.bin" "$run/back/$f.bin"; then echo "OK    $f ida y vuelta"; else echo "FALLO $f"; fails=$((fails + 1)); fi
+  python3 -c "import sys,os; a,b=map(float,sys.argv[1:3]); n=os.path.getsize(sys.argv[3]); print(f'      {n} B en {b-a:.2f} s')" "$t0" "$t1" "$run/files/$f.bin"
+done
+"$msxdrop" remote put "$run/files/one.bin" "ONE.BIN" && { echo "FALLO: sobrescribe sin -o"; fails=$((fails + 1)); } || echo "OK    no sobrescribe sin -o"
+printf '10 CLS\r\n20 FOR I=1 TO 5\r\n30 PRINT "CUADRADO";I;"=";I*I\r\n40 NEXT\r\n' > "$run/files/cuad.bas"
+"$msxdrop" remote run "$run/files/cuad.bas" > "$run/run.txt"
+echo "--- remote run"; cat "$run/run.txt"
+grep -q "CUADRADO 5 = 25" "$run/run.txt" && echo "OK    remote run" || { echo "FALLO remote run"; fails=$((fails + 1)); }
+
 wait $emu
 python3 -I -c "
 import socket,sys
 s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(b'{\"cmd\":\"quit\"}\n'); s.recv(100)" \
   "$XDG_RUNTIME_DIR/msxdrop/control.sock"
-fails=0
 for want in "LINEA 7" "LINEA 14" "LINEA 21"; do
   grep -q "$want" "$run/remote-screen.txt" && echo "OK    $want" || { echo "FALLO $want"; fails=$((fails + 1)); }
 done
