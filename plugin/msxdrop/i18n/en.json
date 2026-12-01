@@ -11,11 +11,20 @@
   "cancel": "Cancel",
   "resend": "Send again",
   "overwrite": "Send again and overwrite",
-  "retries": { "one": "%1 retry", "other": "%1 retries" },
+  "retries": {
+    "one": "%1 retry",
+    "other": "%1 retries"
+  },
   "state.queued": "queued",
   "state.sending": "sending",
   "state.ok": "sent",
   "state.err": "failed",
   "state.exist": "already on the MSX",
-  "state.cancelled": "cancelled"
+  "state.cancelled": "cancelled",
+  "remote": "MSX in BASIC with MSXR (%1)",
+  "paste": "Paste to MSX",
+  "typing": "Typing…",
+  "pasteHint": "Type the clipboard text on the MSX",
+  "console": "Console",
+  "consoleHint": "Terminal with the MSX screen; what you type goes to the MSX"
 }

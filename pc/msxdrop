@@ -459,7 +459,9 @@ class RemoteCancelled(RuntimeError):
 
 
 def msx_text(b):
-    return "".join(chr(c) if 32 <= c < 127 else MSX_CHARS.get(c, "·") for c in b)
+    return "".join(chr(c) if 32 <= c < 127 else
+                   bytes([c]).decode("cp437") if 0x80 <= c <= 0xAF else
+                   MSX_CHARS.get(c, "·") for c in b)
 
 
 class Remote:
@@ -978,7 +980,7 @@ def cmd_remote(args):
         text = " ".join(args.text)
         if not args.raw:
             text = text.encode("latin-1", "backslashreplace").decode("unicode_escape")
-        text = text.replace("\r\n", "\r").replace("\n", "\r")
+        text = to_msx_keys(text.replace("\r\n", "\r")).decode("latin-1")
         pieces = list(text) if args.slow else [text]
         for piece in pieces:
             res = call({"cmd": "remote", "op": "type", "text": piece, "wait": args.wait})
@@ -986,6 +988,10 @@ def cmd_remote(args):
                 sys.exit("msxdrop: el MSX no ha tecleado todo todavía (¿está ejecutando algo?)")
             if args.slow:
                 time.sleep(args.slow * (6 if piece == "\r" else 1))
+    elif args.op == "paste":
+        cmd_remote_paste(args)
+    elif args.op == "console":
+        cmd_remote_console(args)
     elif args.op == "info":
         print(json.dumps(call({"cmd": "remote", "op": "info"})["remote"]))
     elif args.op == "put":
@@ -1018,6 +1024,180 @@ def cmd_remote(args):
                 pass
             if time.time() > deadline:
                 sys.exit("msxdrop: el programa sigue en marcha (o espera algo que no es una tecla)")
+
+
+# Text for the MSX keyboard buffer. The MSX international charset matches
+# CP437 in 80h-AFh (accents, ñ, ¿, ¡); anything else loses its accent.
+def to_msx_keys(text):
+    out = bytearray()
+    for c in text.replace("\r\n", "\n").replace("\n", "\r"):
+        o = ord(c)
+        if o < 128:
+            out.append(o)
+            continue
+        try:
+            b = c.encode("cp437")
+            if 0x80 <= b[0] <= 0xAF:
+                out += b
+                continue
+        except UnicodeEncodeError:
+            pass
+        plain = unicodedata.normalize("NFKD", c).encode("ascii", "ignore")
+        out += plain or b"?"
+    return out
+
+
+def remote_type_bytes(data, wait=30.0):
+    """Type MSX key codes (the control socket carries them as latin-1)."""
+    return call({"cmd": "remote", "op": "type", "text": data.decode("latin-1"), "wait": wait})["typed"]
+
+
+def cmd_remote_paste(args):
+    if args.text == ["-"]:
+        text = sys.stdin.read()
+    elif args.text:
+        text = " ".join(args.text)
+    else:
+        r = subprocess.run(["wl-paste", "--no-newline", "--type", "text/plain"],
+                           capture_output=True, text=True)
+        if r.returncode:
+            sys.exit("msxdrop: el portapapeles está vacío o no tiene texto")
+        text = r.stdout
+    lines = [l.rstrip() for l in text.replace("\r\n", "\n").split("\n")]
+    while lines and not lines[-1]:
+        lines.pop()
+    if not lines:
+        sys.exit("msxdrop: no hay nada que teclear")
+    long_ = [i + 1 for i, l in enumerate(lines) if len(l) > 255]
+    if long_:
+        print(f"aviso: líneas de más de 255 caracteres (BASIC las corta): {long_[:10]}", file=sys.stderr)
+    data = to_msx_keys("\n".join(lines) + "\n")
+    if not remote_type_bytes(data, wait=max(30.0, len(data) / 20)):
+        sys.exit("msxdrop: el MSX no ha tecleado todo todavía (¿está ejecutando algo?)")
+    print(f"{len(lines)} líneas, {len(data)} teclas")
+
+
+# Terminal keys to MSX key codes
+CONSOLE_KEYS = {
+    b"\x1b[A": b"\x1e", b"\x1b[B": b"\x1f", b"\x1b[C": b"\x1c", b"\x1b[D": b"\x1d",
+    b"\x1bOA": b"\x1e", b"\x1bOB": b"\x1f", b"\x1bOC": b"\x1c", b"\x1bOD": b"\x1d",
+    b"\x1b[H": b"\x0b", b"\x1b[1~": b"\x0b", b"\x1bOH": b"\x0b",       # HOME
+    b"\x1b[2~": b"\x12", b"\x1b[3~": b"\x7f",                          # INS, DEL
+    b"\x1bOP": b"color ", b"\x1bOQ": b"auto ", b"\x1bOR": b"goto ",     # F1-F5 as
+    b"\x1bOS": b"list \r", b"\x1b[15~": b"run\r",                        # in BASIC
+    b"\x7f": b"\x08", b"\n": b"\r",
+}
+CONSOLE_QUIT = b"\x1d"  # Ctrl+]
+
+
+def console_keys(raw):
+    """Split what the terminal sent into MSX key codes."""
+    out = bytearray()
+    i = 0
+    while i < len(raw):
+        if raw[i] == 0x1b and i + 1 < len(raw):
+            j = i + 2
+            if raw[i + 1] in b"[O":
+                while j < len(raw) and not (0x40 <= raw[j] <= 0x7e):
+                    j += 1
+                j += 1
+            seq = bytes(raw[i:j])
+            out += CONSOLE_KEYS.get(seq, b"" if len(seq) > 2 else b"\x1b")
+            i = j
+            continue
+        k = bytes(raw[i:i + 1])
+        if k in CONSOLE_KEYS:
+            out += CONSOLE_KEYS[k]
+            i += 1
+            continue
+        if raw[i] < 0x80:
+            out += k
+            i += 1
+            continue
+        n = 2 if raw[i] < 0xe0 else 3 if raw[i] < 0xf0 else 4  # one UTF-8 character
+        out += to_msx_keys(bytes(raw[i:i + n]).decode("utf-8", "replace"))
+        i += n
+    return bytes(out)
+
+
+def cmd_remote_console(args):
+    """The MSX screen in this terminal; keys go to the MSX. The screen is asked
+    for sparingly: the ESP is slow. Fast after a key, slow when idle."""
+    import select
+    import termios
+    import tty
+    if not sys.stdin.isatty():
+        sys.exit("msxdrop: remote console necesita un terminal")
+    fast, fast_for, idle = 0.5, 3.0, max(0.5, args.interval)
+    lock = threading.Lock()
+    wake = threading.Event()
+    quit_ = threading.Event()
+    st = {"last_key": 0.0, "shown": None, "msg": ""}
+    out = sys.stdout
+
+    def draw(sc, msg):
+        lines = (sc["lines"] if sc else []) + [""] * 24
+        rows = sc["rows"] if sc else 24
+        width = max(40, sc["width"] if sc else 40)
+        buf = ["\x1b[H"]
+        for l in lines[:rows]:
+            buf.append(l[:width].ljust(width) + "\x1b[K\r\n")
+        buf.append("\x1b[7m" + msg[:width].ljust(width) + "\x1b[0m\x1b[K\x1b[J")
+        with lock:
+            out.write("".join(buf))
+            out.flush()
+
+    def status(text):
+        st["msg"] = text
+        draw(st["shown"], text)
+
+    def poller():
+        while not quit_.is_set():
+            try:
+                res = call_raw({"cmd": "remote", "op": "screen"})
+            except OSError:
+                res = {"ok": False, "error": "el servicio no está en marcha"}
+            if res.get("ok"):
+                sc = res["screen"]
+                every = fast if time.time() - st["last_key"] < fast_for else idle
+                msg = f" MSXR · Ctrl+] sale · pantalla cada {every:g} s"
+                if not sc["lines"]:
+                    msg = f" SCREEN {sc['mode']}: no es un modo de texto ·" + msg
+                if sc != st["shown"] or msg != st["msg"]:
+                    st["shown"], st["msg"] = sc, msg
+                    draw(sc, msg)
+            else:
+                status(" " + res.get("error", "error") + " · Ctrl+] sale")
+                every = idle
+            wake.wait(every)
+            wake.clear()
+
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    out.write("\x1b[?1049h\x1b[?25l\x1b[2J")
+    try:
+        tty.setraw(fd)
+        threading.Thread(target=poller, daemon=True).start()
+        while True:
+            r, _, _ = select.select([fd], [], [], 1.0)
+            if not r:
+                continue
+            raw = os.read(fd, 256)
+            if not raw or CONSOLE_QUIT in raw:
+                break
+            keys = console_keys(raw)
+            if not keys:
+                continue
+            res = call_raw({"cmd": "remote", "op": "type", "text": keys.decode("latin-1"), "wait": 0.3})
+            if not res.get("ok"):
+                status(" " + res.get("error", "error") + " · Ctrl+] sale")
+            st["last_key"] = time.time()
+            wake.set()
+    finally:
+        quit_.set()
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        out.write("\x1b[?25h\x1b[?1049l")
+        out.flush()
 
 
 def cmd_send(args):
@@ -1192,13 +1372,15 @@ def main():
     sub.add_parser("clear", help="vaciar el historial").set_defaults(func=cmd_clear)
 
     s = sub.add_parser("remote", help="manejar el MSX que tiene MSXR cargado")
-    s.add_argument("op", choices=["screen", "type", "info", "put", "get", "run"])
+    s.add_argument("op", choices=["screen", "type", "paste", "console", "info", "put", "get", "run"])
     s.add_argument("-o", "--overwrite", action="store_true", help="put: sobrescribir en el MSX")
     s.add_argument("text", nargs="*", help="para type: texto; \\n o \\r = Enter")
     s.add_argument("--raw", action="store_true", help="type: no interpretar \\n, \\t...")
     s.add_argument("--wait", type=float, default=30.0, help="type: segundos máximos de espera")
     s.add_argument("--slow", type=float, default=0, metavar="SEG",
                    help="type: una tecla cada SEG segundos, como una persona (para enseñarlo)")
+    s.add_argument("--interval", type=float, default=2.0, metavar="SEG",
+                   help="console: leer la pantalla cada SEG segundos en reposo (tras una tecla, cada 0,5 s)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_remote)
 

@@ -22,6 +22,7 @@ Panel {
   property bool busy: toggleProc.running
   readonly property bool running: st.running === true
   readonly property var msx: running && st.msx ? st.msx : ({ connected: false })
+  readonly property var remote: running && st.remote ? st.remote : ({ connected: false })
   readonly property var queue: running && st.queue ? st.queue : []
   readonly property var history: running && st.history ? st.history.slice(0, 6) : []
   readonly property var current: queue.length > 0 && queue[0].status === "sending" ? queue[0] : null
@@ -62,6 +63,18 @@ Panel {
     if (!root.running) return
     root.close()
     pickProc.running = true
+  }
+
+  // MSXR (the resident agent in BASIC): type the clipboard, or open a console
+  function pasteToMsx() {
+    if (!root.remote.connected || pasteProc.running) return
+    pasteProc.running = true
+  }
+
+  function openConsole() {
+    if (!root.remote.connected) return
+    root.close()
+    consoleProc.running = true
   }
 
   function parseStatus(text) {
@@ -121,6 +134,11 @@ Panel {
 
   Process { id: actionProc; onExited: root.refresh() }
   Process { id: toggleProc; onExited: root.refresh() }
+  Process { id: pasteProc; command: [root.cli, "remote", "paste"]; onExited: root.refresh() }
+  Process {
+    id: consoleProc
+    command: ["omarchy-launch-or-focus-tui", "--app-id=org.omarchy.msxdrop-console", root.cli, "remote", "console"]
+  }
   Process { id: pickProc; command: [root.cli, "pick"]; onExited: root.refresh() }
 
   Timer {
@@ -240,6 +258,41 @@ Panel {
           fontFamily: root.bar.fontFamily
           bordered: true
           onClicked: root.pickFiles()
+        }
+
+        PanelSeparator { visible: root.remote.connected; foreground: root.bar.foreground }
+
+        PanelSectionHeader {
+          visible: root.remote.connected
+          text: strings.t("remote").arg(String(root.remote.ip || ""))
+          foreground: root.bar.foreground
+          fontFamily: root.bar.fontFamily
+        }
+
+        Row {
+          visible: root.remote.connected
+          width: parent.width
+          spacing: Style.space(8)
+          Button {
+            width: (parent.width - parent.spacing) / 2
+            iconText: "󰆒"
+            text: pasteProc.running ? strings.t("typing") : strings.t("paste")
+            tooltipText: strings.t("pasteHint")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+            bordered: true
+            onClicked: root.pasteToMsx()
+          }
+          Button {
+            width: (parent.width - parent.spacing) / 2
+            iconText: "󰆍"
+            text: strings.t("console")
+            tooltipText: strings.t("consoleHint")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+            bordered: true
+            onClicked: root.openConsole()
+          }
         }
 
         PanelSeparator { visible: root.queue.length > 0; foreground: root.bar.foreground }

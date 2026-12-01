@@ -11,11 +11,20 @@
   "cancel": "Cancelar",
   "resend": "Reenviar",
   "overwrite": "Reenviar y sobrescribir",
-  "retries": { "one": "%1 reintento", "other": "%1 reintentos" },
+  "retries": {
+    "one": "%1 reintento",
+    "other": "%1 reintentos"
+  },
   "state.queued": "en cola",
   "state.sending": "enviando",
   "state.ok": "enviado",
   "state.err": "falló",
   "state.exist": "ya está en el MSX",
-  "state.cancelled": "cancelado"
+  "state.cancelled": "cancelado",
+  "remote": "MSX en BASIC con MSXR (%1)",
+  "paste": "Pegar en el MSX",
+  "typing": "Tecleando…",
+  "pasteHint": "Teclea en el MSX el texto del portapapeles",
+  "console": "Consola",
+  "consoleHint": "Terminal con la pantalla del MSX; lo que escribes va al MSX"
 }
