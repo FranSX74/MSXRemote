@@ -1026,10 +1026,77 @@ def cmd_send(args):
         print(f"{i['name']:<12} {i['size']:>9}  {i['path']}")
 
 
-def cmd_pick(args):
-    title = "Enviar al MSX"
-    r = subprocess.run(["omarchy-file-select", "--title", title, "--multiple"], capture_output=True, text=True)
+# File chooser through the desktop portal, as omarchy-file-select does, but it
+# opens in a given folder (current_folder). Needs the system python with gi.
+PICK_SCRIPT = r"""
+import os, sys
+from gi.repository import Gio, GLib
+title, folder = sys.argv[1], sys.argv[2]
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+loop = GLib.MainLoop()
+uris = []
+def on_response(c, s, path, i, sig, params):
+    code, res = params.unpack()
+    if code == 0:
+        uris.extend(res.get("uris", []))
+    loop.quit()
+def sub(path):
+    bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request",
+                         "Response", path, None, Gio.DBusSignalFlags.NONE, on_response)
+token = "msxdrop%d" % os.getpid()
+predicted = "/org/freedesktop/portal/desktop/request/%s/%s" % (
+    bus.get_unique_name()[1:].replace(".", "_"), token)
+sub(predicted)
+opts = {"handle_token": GLib.Variant("s", token), "multiple": GLib.Variant("b", True)}
+if folder:
+    opts["current_folder"] = GLib.Variant("ay", os.fsencode(folder) + b"\0")
+h = bus.call_sync("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                  "org.freedesktop.portal.FileChooser", "OpenFile",
+                  GLib.Variant("(ssa{sv})", ("", title, opts)), None,
+                  Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
+if h != predicted:
+    sub(h)
+GLib.timeout_add_seconds(600, loop.quit)
+loop.run()
+for u in uris:
+    print(GLib.filename_from_uri(u)[0])
+"""
+
+
+def last_dir_file():
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(base, "msxdrop", "last-dir")
+
+
+def pick_files(title):
+    """Files chosen by the user. Opens in the folder of the last pick if it
+    still exists; else the chooser decides (Recent)."""
+    try:
+        with open(last_dir_file()) as f:
+            folder = f.read().strip()
+    except OSError:
+        folder = ""
+    if not os.path.isdir(folder):
+        folder = ""
+    try:
+        r = subprocess.run(["/usr/bin/python3", "-I", "-c", PICK_SCRIPT, title, folder],
+                           capture_output=True, text=True)
+        ok = r.returncode == 0
+    except OSError:
+        ok = False
+    if not ok:  # no gi: the stock chooser, without the folder
+        r = subprocess.run(["omarchy-file-select", "--title", title, "--multiple"],
+                           capture_output=True, text=True)
     files = [f for f in r.stdout.splitlines() if f]
+    if files:
+        os.makedirs(os.path.dirname(last_dir_file()), exist_ok=True)
+        with open(last_dir_file(), "w") as f:
+            f.write(os.path.dirname(os.path.abspath(files[0])) + "\n")
+    return files
+
+
+def cmd_pick(args):
+    files = pick_files("Enviar al MSX")
     if files:
         args.files = files
         cmd_send(args)

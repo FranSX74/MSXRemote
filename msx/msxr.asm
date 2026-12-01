@@ -53,6 +53,14 @@ CRTCNT:         equ     0F3B1h
 TXTNAM:         equ     0F3B3h
 TXTCGP:         equ     0F3B7h
 T32CGP:         equ     0F3C1h
+T32COL:         equ     0F3BFh
+RG4SAV:         equ     0F3E3h          ; VDP R4: pattern table / 800h
+RG3SAV:         equ     0F3E2h          ; VDP R3: blink table (TEXT2), low
+RG10SAV:        equ     0FFE9h          ; VDP R10: blink table, high
+RG12SAV:        equ     0FFEBh          ; VDP R12: blink colours
+RG13SAV:        equ     0FFECh          ; VDP R13: blink period
+BAKCLR:         equ     0F3EAh
+CUR_COLOR:      equ     13              ; cursor colour while MSXR waits
 T32NAM:         equ     0F3BDh
 SCRMOD:         equ     0FCAFh
 CSRY:           equ     0F3DCh
@@ -539,6 +547,9 @@ PBLK:           equ     0B440h          ; TCP_OPEN parameters
 FIB:            equ     0B480h          ; 64
 SCRBUF:         equ     0B500h          ; 6 + 80*27; also the upload buffer
 UPCHUNK:        equ     2048
+BLKSAVE:        equ     0BD80h          ; TEXT2 blink table, saved
+BLKWORK:        equ     0BE90h          ; and the one with only the cursor
+BLKLEN:         equ     270             ; 80 x 27 bits
 
 ;--- Entry from the stub: serve the PC until a key is waiting
 POLL:
@@ -642,6 +653,7 @@ CUR_SHOW:
         ld      de,FF_BYTE
         ld      bc,1
         call    VRAM_WRITE
+        call    BLINK_ON
         ld      a,1
         ld      (CURON),a
         ret
@@ -655,7 +667,134 @@ CUR_HIDE:
         ld      hl,(CURADR)
         ld      de,CURCHR
         ld      bc,1
+        call    VRAM_WRITE
+        jp      BLINK_OFF
+
+;--- In 80 columns (TEXT2) the cursor gets colour CUR_COLOR: it shows that
+;    the PC can drive this MSX. The cell gets the blink attribute, R12 the
+;    colours and R13 = F0h (on time, no off time: the R12 colours stay).
+;    In SCREEN 1 the cursor is character 255: its colour group (248-255)
+;    gets CUR_COLOR. TEXT1 has one colour for all the text: no change there.
+BLINK_ON:
+        ld      a,(STRIDE)
+        cp      32
+        jp      z,.g1
+        cp      80
+        ret     nz
+        ; The blink table may hold garbage (nobody clears it, and R13 = 0
+        ; hides it): save it, clear it but for the cursor, restore later.
+        ld      hl,(CURADR)
+        ld      de,(NAMBASE)
+        or      a
+        sbc     hl,de                   ; cell number
+        ld      a,l
+        and     7
+        ld      b,a
+        srl     h
+        rr      l
+        srl     h
+        rr      l
+        srl     h
+        rr      l                       ; byte in the blink table
+        push    hl
+        ld      a,80h                   ; bit 7 is the leftmost cell
+        inc     b
+        jr      .s1
+.s:     rrca
+.s1:    djnz    .s
+        ld      (BLKMASK),a
+        ld      a,(RG3SAV)              ; base = (R3 & F8h) << 6 + R10 << 14
+        and     0F8h
+        rrca
+        rrca
+        ld      c,a
+        ld      a,(RG10SAV)
+        and     3
+        rrca
+        rrca
+        or      c
+        ld      h,a
+        ld      l,0
+        ld      (BLKADR),hl
+        ld      de,BLKSAVE
+        ld      bc,BLKLEN
+        call    VRAM_READ
+        ld      hl,BLKWORK
+        ld      de,BLKWORK+1
+        ld      bc,BLKLEN-1
+        ld      (hl),0
+        ldir
+        pop     de
+        ld      hl,BLKWORK
+        add     hl,de
+        ld      a,(BLKMASK)
+        ld      (hl),a
+        ld      hl,(BLKADR)
+        ld      de,BLKWORK
+        ld      bc,BLKLEN
+        call    VRAM_WRITE
+        ld      a,(BAKCLR)
+        and     0Fh
+        or      CUR_COLOR*16
+        ld      c,12
+        call    SETREG
+        ld      a,0F0h
+        ld      c,13
+        call    SETREG
+        ld      a,1
+        ld      (BLKON),a
+        ret
+.g1:    ld      hl,(T32COL)
+        ld      de,31                   ; group of characters 248-255
+        add     hl,de
+        ld      (BLKADR),hl
+        ld      de,BLKOLD
+        ld      bc,1
+        call    VRAM_READ
+        ld      a,(BLKOLD)
+        and     0Fh                     ; keep the background
+        or      CUR_COLOR*16
+        ld      (BLKNEW),a
+        ld      hl,(BLKADR)
+        ld      de,BLKNEW
+        ld      bc,1
+        call    VRAM_WRITE
+        ld      a,2
+        ld      (BLKON),a
+        ret
+
+BLINK_OFF:
+        ld      a,(BLKON)
+        or      a
+        ret     z
+        ld      b,a
+        xor     a
+        ld      (BLKON),a
+        ld      hl,(BLKADR)
+        dec     b
+        jr      nz,.g1
+        ld      de,BLKSAVE
+        ld      bc,BLKLEN
+        call    VRAM_WRITE
+        ld      a,(RG12SAV)
+        ld      c,12
+        call    SETREG
+        ld      a,(RG13SAV)
+        ld      c,13
+        jr      SETREG
+.g1:    ld      de,BLKOLD
+        ld      bc,1
         jp      VRAM_WRITE
+
+;--- VDP register C = A
+SETREG:
+        di
+        out     (99h),a
+        ld      a,c
+        or      80h
+        out     (99h),a
+        ei
+        ret
 
 ;--- Text mode geometry: NAMBASE, PATBASE, STRIDE, LEFT. CY if not text.
 TEXT_GEOM:
@@ -678,6 +817,18 @@ TEXT_GEOM:
         ld      a,80
 .set:   ld      (NAMBASE),hl
         ld      (PATBASE),de
+        ; The VDP is the truth: in 80 columns TXTCGP still says 0800h,
+        ; but the font is at 1000h (R4 = 2).
+        ex      af,af'
+        ld      a,(RG4SAV)
+        and     1Fh
+        add     a,a
+        add     a,a
+        add     a,a
+        ld      h,a
+        ld      l,0
+        ld      (PATBASE),hl
+        ex      af,af'
         ld      (STRIDE),a
         ld      b,a
         ld      a,(LINLEN)
@@ -697,6 +848,11 @@ CURCHR:         db      0
 CURADR:         dw      0
 CURPAT:         ds      8
 FF_BYTE:        db      0FFh
+BLKON:          db      0
+BLKOLD:         db      0
+BLKNEW:         db      0
+BLKMASK:        db      0
+BLKADR:         dw      0
 NAMBASE:        dw      0
 PATBASE:        dw      0
 STRIDE:         db      0
@@ -1791,6 +1947,8 @@ VRAM_READ:
         and     3Fh
         out     (99h),a
         ex      de,hl
+        ex      (sp),hl                 ; give the VDP time to fetch the
+        ex      (sp),hl                 ; first byte (TEXT2 has few slots)
 .l:     in      a,(98h)
         ld      (hl),a
         inc     hl

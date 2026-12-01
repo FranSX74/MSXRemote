@@ -121,6 +121,8 @@ CALL MSXR("OFF")           dejar de atender al PC; "ON" para volver
 CALL MSXR("192.168.1.20")  usar ese PC si no llega el anuncio UDP
 ```
 
+Mientras MSXR espera al PC, el cursor sale en magenta (color 13) en 80 columnas y en SCREEN 1. En 40 columnas todo el texto comparte color y el cursor no cambia.
+
 Al cargarlo, MSXR teclea solo una línea `CLEAR200,...:DEFUSR=...:Q=USR(0)`. Con ella BASIC le hace sitio, unos 200 bytes bajo HIMEM. El resto vive en un segmento propio del mapper, así que BASIC casi no pierde memoria.
 
 En el PC:
