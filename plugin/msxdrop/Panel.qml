@@ -23,9 +23,12 @@ Panel {
   readonly property bool running: st.running === true
   readonly property var msx: running && st.msx ? st.msx : ({ connected: false })
   readonly property var remote: running && st.remote ? st.remote : ({ connected: false })
+  readonly property var incoming: running && st.incoming ? st.incoming.slice(0, 6) : []
+  readonly property string inbox: running && st.inbox ? String(st.inbox) : ""
   readonly property var queue: running && st.queue ? st.queue : []
   readonly property var history: running && st.history ? st.history.slice(0, 6) : []
   readonly property var current: queue.length > 0 && queue[0].status === "sending" ? queue[0] : null
+  readonly property bool receiving: incoming.some(function(u) { return u.status === "receiving" })
   readonly property int percent: current && current.size > 0 ? Math.floor(100 * current.done / current.size) : 0
 
   // Bar icon, white on transparent, painted in the bar colour.
@@ -96,6 +99,8 @@ Panel {
   function statusLine() {
     if (!root.running) return strings.t("off")
     if (root.current) return strings.t("sending").arg(root.current.name)
+    var rx = root.incoming.filter(function(u) { return u.status === "receiving" })
+    if (rx.length > 0) return strings.t("receiving").arg(rx[0].name)
     if (root.msx.connected) return strings.t("connected").arg(String(root.msx.ip || ""))
     return strings.t("waiting")
   }
@@ -142,7 +147,7 @@ Panel {
   Process { id: pickProc; command: [root.cli, "pick"]; onExited: root.refresh() }
 
   Timer {
-    interval: root.opened || root.current ? 1000 : 3000
+    interval: root.opened || root.current || root.receiving ? 1000 : 3000
     running: true
     repeat: true
     triggeredOnStart: true
@@ -345,6 +350,80 @@ Panel {
                 radius: track.radius
                 color: root.bar.foreground
                 width: modelData.size > 0 ? Math.max(track.height, track.width * modelData.done / modelData.size) : 0
+                Behavior on width { NumberAnimation { duration: Style.duration(250); easing.type: Easing.OutCubic } }
+              }
+            }
+          }
+        }
+
+        // Files the MSX sends with MSXSEND
+        PanelSeparator { visible: root.running; foreground: root.bar.foreground }
+
+        Row {
+          visible: root.running
+          width: parent.width
+          spacing: Style.space(8)
+          PanelSectionHeader {
+            width: parent.width - openInbox.width - pickInbox.width - 2 * parent.spacing
+            anchors.verticalCenter: parent.verticalCenter
+            text: strings.t("fromMsx")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+          }
+          Button {
+            id: openInbox
+            iconText: "󰉋"
+            tooltipText: strings.t("openInbox")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+            onClicked: { root.close(); root.run(["inbox", "--open"]) }
+          }
+          Button {
+            id: pickInbox
+            iconText: "󰉖"
+            tooltipText: strings.t("pickInbox")
+            foreground: root.bar.foreground
+            fontFamily: root.bar.fontFamily
+            onClicked: { root.close(); root.run(["inbox", "--pick"]) }
+          }
+        }
+
+        InfoText {
+          visible: root.running
+          text: root.incoming.length > 0 ? root.inbox : strings.t("inboxHint").arg(root.inbox)
+          elide: Text.ElideMiddle
+          wrapMode: root.incoming.length > 0 ? Text.NoWrap : Text.Wrap
+        }
+
+        Repeater {
+          model: root.incoming
+          Column {
+            required property var modelData
+            width: column.width
+            spacing: Style.space(4)
+            InfoText {
+              text: modelData.name + "  ·  " + (modelData.status === "receiving"
+                ? root.human(modelData.done) + " / " + root.human(modelData.size)
+                : root.human(modelData.size) + "  ·  " + strings.t("in." + modelData.status))
+              elide: Text.ElideRight
+              wrapMode: Text.NoWrap
+              opacity: modelData.status === "ok" ? 0.6 : 1.0
+            }
+            Item {
+              visible: modelData.status === "receiving"
+              width: parent.width
+              height: Style.space(6)
+              Rectangle {
+                id: inTrack
+                anchors.fill: parent
+                radius: height / 2
+                color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.12)
+              }
+              Rectangle {
+                height: inTrack.height
+                radius: inTrack.radius
+                color: root.bar.foreground
+                width: modelData.size > 0 ? Math.max(inTrack.height, inTrack.width * modelData.done / modelData.size) : 0
                 Behavior on width { NumberAnimation { duration: Style.duration(250); easing.type: Easing.OutCubic } }
               }
             }

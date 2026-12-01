@@ -26,5 +26,14 @@
   "typing": "Tecleando…",
   "pasteHint": "Teclea en el MSX el texto del portapapeles",
   "console": "Consola",
-  "consoleHint": "Terminal con la pantalla del MSX; lo que escribes va al MSX"
+  "consoleHint": "Terminal con la pantalla del MSX; lo que escribes va al MSX",
+  "fromMsx": "Del MSX (MSXSEND)",
+  "openInbox": "Abrir la carpeta",
+  "pickInbox": "Cambiar la carpeta…",
+  "inboxHint": "En el MSX: MSXSEND ARCHIVO. Llega a %1",
+  "receiving": "Recibiendo %1",
+  "in.ok": "recibido",
+  "in.err": "falló",
+  "in.cancelled": "cancelado",
+  "in.receiving": "recibiendo"
 }

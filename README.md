@@ -102,7 +102,34 @@ Los archivos se guardan en el directorio actual: haz `CD` antes si los quieres e
 Compilar (necesita [Nestor80](https://github.com/Konamiman/Nestor80)):
 
 ```sh
-msx/build.sh               # deja msx/build/MSXDROP.COM
+msx/build.sh               # deja MSXDROP.COM, MSXSEND.COM y MSXR.BIN en msx/build/
+```
+
+MSXDROP y MSXSEND comparten `msx/net.inc` y `msx/net.asm`: HTTP sobre UNAPI, búsqueda del PC, CRC-16 y salida de texto.
+
+## MSXSEND: del MSX al PC
+
+`MSXSEND.COM` hace lo contrario que MSXDROP: manda archivos del MSX al PC. Busca el PC igual que MSXDROP (anuncio UDP o puerta de enlace). Envía cada archivo por trozos con CRC, y solo dice `OK` cuando el PC tiene el archivo entero en su disco.
+
+```
+MSXSEND JUEGO.ROM                       uno
+MSXSEND *.BAS A:\FOTOS\*.SC8            varios, con unidad, ruta y comodines
+MSXSEND *.BAS 192.168.1.20              IP fija (y :puerto si no es 8090)
+MSXSEND *.BAS /B:1                      trozos de 1 KB (1, 2 o 4; por defecto 4)
+```
+
+ESC cancela. Al final dice cuántos archivos llegaron y cuántos fallaron.
+
+En el PC, lo recibido va a la carpeta `MSX` de tu carpeta de descargas (por ejemplo `~/Downloads/MSX`).
+- MSXSEND nunca pisa un archivo: si `JUEGO.ROM` ya existe, el nuevo se guarda como `JUEGO(1).ROM`.
+- Mientras llega, el archivo se guarda con un nombre temporal oculto (`.msxsend-*.part`).
+- Al terminar, una notificación avisa.
+- El panel muestra lo recibido y tiene dos botones: abrir la carpeta y cambiarla.
+
+```
+msxdrop inbox                      la carpeta actual
+msxdrop inbox ~/MSX/recibidos      cambiarla (se guarda en ~/.config/msxdrop/config.json)
+msxdrop inbox --pick | --open      elegirla con el selector o abrirla
 ```
 
 ## MSXR: el MSX en BASIC, manejado desde el PC
@@ -166,10 +193,16 @@ HTTP/1.0, una petición por conexión. Los números van en hexadecimal.
 | `GET /q` | `IIII SSSSSSSS F NOMBRE.EXT` o vacío. `F` = `O` para sobrescribir, `-` si no |
 | `GET /f/<id>/<offset>/<len>` | los bytes, con la cabecera `X-CRC: hhhh` (CRC-16/CCITT-FALSE). `410` si se canceló |
 | `GET /d/<id>?r=ok\|err\|disk\|user\|exist` | fin del archivo |
+| `GET /u?n=NOMBRE.EXT&s=SSSSSSSS` | MSXSEND empieza un archivo: `IIII`. `507` sin sitio, `413` demasiado grande |
+| `POST /u/<id>/<offset>` con `X-CRC: hhhh` | un trozo: `OK`, `400` si el CRC no cuadra (se repite), `409` si el offset no es el esperado, `410` si se canceló |
+| `GET /e/<id>` | fin: el PC comprueba el tamaño, guarda el archivo y responde con el nombre final |
+| `GET /x/<id>` | MSXSEND cancela |
 
 Anuncio: datagrama UDP al puerto 8091 con `MSXD!` + puerto (2 bytes, little endian) + nombre del PC, cada segundo.
 
 ## Pruebas
+
+`test/send-test.sh` prueba MSXSEND igual: archivos de 0 B, 1 B, 4 KB, 4 KB + 1 y 100 KB, uno que ya existe en el PC, una ruta con unidad y uno que no existe. Con `--fault 0.2` (trozos rechazados y respuestas perdidas) también llegan idénticos.
 
 `test/emu-test.sh` prueba todo en openMSX con UnapiNet y Nextor. Más detalles en `test/README.md`. Casos probados:
 

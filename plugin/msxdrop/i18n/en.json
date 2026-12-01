@@ -26,5 +26,14 @@
   "typing": "Typing…",
   "pasteHint": "Type the clipboard text on the MSX",
   "console": "Console",
-  "consoleHint": "Terminal with the MSX screen; what you type goes to the MSX"
+  "consoleHint": "Terminal with the MSX screen; what you type goes to the MSX",
+  "fromMsx": "From the MSX (MSXSEND)",
+  "openInbox": "Open the folder",
+  "pickInbox": "Change the folder…",
+  "inboxHint": "On the MSX: MSXSEND FILE. It goes to %1",
+  "receiving": "Receiving %1",
+  "in.ok": "received",
+  "in.err": "failed",
+  "in.cancelled": "cancelled",
+  "in.receiving": "receiving"
 }

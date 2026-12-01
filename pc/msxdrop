@@ -41,6 +41,7 @@ CONFIG_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser(
 DEFAULT_CONFIG = {
     "port": DEFAULT_PORT,
     "announce": True,
+    "inbox": "",  # where files from MSXSEND go; empty = Downloads/MSX
     "ap": {"ifname": "", "ssid": "MSXDROP", "psk": "msxdrop1", "channel": 6},
 }
 
@@ -116,6 +117,80 @@ def human(n):
     return f"{n / 1048576:.1f} MB"
 
 
+def default_inbox():
+    try:
+        d = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        d = ""
+    if not d or d == os.path.expanduser("~"):
+        d = os.path.expanduser("~/Downloads")
+    return os.path.join(d, "MSX")
+
+
+def inbox_dir(cfg):
+    return os.path.abspath(os.path.expanduser(cfg.get("inbox") or default_inbox()))
+
+
+SAFE_NAME = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-!#$%&'()@^{}~")
+UP_STALE = 300.0  # an upload with no news for this long is dropped
+MAX_UPLOAD = 256 * 1024 * 1024
+
+
+def safe_msx_name(name):
+    name = os.path.basename(name.replace("\\", "/")).strip(". ")
+    name = "".join(c if c in SAFE_NAME else "_" for c in name)
+    return name or "MSX.BIN"
+
+
+def free_name(folder, name):
+    """name, or NAME(1).EXT, NAME(2).EXT... if it is taken in folder."""
+    stem, ext = os.path.splitext(name)
+    n = 0
+    while True:
+        cand = name if n == 0 else f"{stem}({n}){ext}"
+        if not os.path.exists(os.path.join(folder, cand)):
+            return cand
+        n += 1
+
+
+class Upload:
+    """A file the MSX sends with MSXSEND."""
+    _next = 1
+
+    def __init__(self, name, size, folder, ip):
+        self.id = Upload._next
+        Upload._next = Upload._next % 0xFFFF + 1
+        self.name = name
+        self.size = size
+        self.folder = folder
+        self.ip = ip
+        self.received = 0
+        self.retries = 0
+        self.status = "receiving"
+        self.final = None
+        self.started = self.last = time.time()
+        self.finished = None
+        self.tmp = os.path.join(folder, f".msxsend-{self.id:04X}.part")
+        self.fh = open(self.tmp, "wb")
+
+    def drop(self, status):
+        if self.fh:
+            self.fh.close()
+            self.fh = None
+        try:
+            os.unlink(self.tmp)
+        except FileNotFoundError:
+            pass
+        self.status = status
+        self.finished = time.time()
+
+    def public(self):
+        return {"id": self.id, "name": self.final and os.path.basename(self.final) or self.name,
+                "size": self.size, "done": self.received, "status": self.status,
+                "retries": self.retries, "path": self.final, "started": self.started,
+                "finished": self.finished}
+
+
 def load_config():
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     try:
@@ -188,6 +263,9 @@ class State:
         self.ap = {"configured": bool(cfg["ap"].get("ifname")), "active": False, "ip": None, "error": None}
         self.port = cfg["port"]
         self.remote = Remote(self)
+        self.inbox = inbox_dir(cfg)
+        self.uploads = {}    # id -> Upload in progress
+        self.incoming = []   # recent uploads, newest first
         self._dirty = threading.Event()
         self.write()
 
@@ -214,6 +292,8 @@ class State:
                 "remote": self.remote.public(),
                 "queue": [i.public() for i in self.queue],
                 "history": [i.public() for i in self.history],
+                "inbox": self.inbox,
+                "incoming": [u.public() for u in self.incoming[:HISTORY]],
                 "time": now,
             }
 
@@ -232,6 +312,7 @@ class State:
         while not stop.is_set():
             self._dirty.wait(1.0)
             self._dirty.clear()
+            self.drop_stale()
             with self.lock:
                 conn = time.time() - self.msx_seen < SEEN_TIMEOUT
                 if last_conn is not None and conn != last_conn:
@@ -290,7 +371,29 @@ class State:
     def clear_history(self):
         with self.lock:
             self.history.clear()
+            self.incoming = [u for u in self.incoming if u.status == "receiving"]
         self.touch()
+
+    # -- uploads from MSXSEND
+    def set_inbox(self, folder):
+        folder = os.path.abspath(os.path.expanduser(folder))
+        os.makedirs(folder, exist_ok=True)
+        with self.lock:
+            self.inbox = folder
+            cfg = load_config()
+            cfg["inbox"] = folder
+            save_config(cfg)
+        self.touch()
+        return folder
+
+    def drop_stale(self):
+        with self.lock:
+            now = time.time()
+            for u in [u for u in self.uploads.values() if now - u.last > UP_STALE]:
+                del self.uploads[u.id]
+                u.drop("err")
+                notify("Fallo al recibir del MSX", f"{u.name}: el MSX dejó de enviar", critical=True)
+                self.touch()
 
     def seen(self, ip, name=None):
         with self.lock:
@@ -354,9 +457,130 @@ class Handler(BaseHTTPRequestHandler):
                 return self.get_chunk(*(int(p, 16) for p in parts[1:]))
             if parts[0] == "d" and len(parts) == 2:
                 return self.get_done(int(parts[1], 16), (q.get("r") or ["ok"])[0])
+            if parts[0] == "u" and len(parts) == 1:
+                return self.up_start((q.get("n") or [""])[0], int((q.get("s") or ["x"])[0], 16))
+            if parts[0] == "e" and len(parts) == 2:
+                return self.up_end(int(parts[1], 16))
+            if parts[0] == "x" and len(parts) == 2:
+                return self.up_cancel(int(parts[1], 16))
         except ValueError:
             return self.reply(400, b"bad request\r\n")
         self.reply(404, b"not found\r\n")
+
+    def do_POST(self):
+        st = self.state
+        parts = [p for p in urlparse(self.path).path.split("/") if p]
+        st.seen(self.client_address[0])
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+            if length < 0 or length > MAX_CHUNK:
+                return self.reply(400, b"length\r\n")
+            body = self.rfile.read(length)
+            if parts[0] == "u" and len(parts) == 3:
+                return self.up_chunk(int(parts[1], 16), int(parts[2], 16), body,
+                                     int(self.headers.get("X-CRC", "x"), 16))
+        except (ValueError, IndexError):
+            return self.reply(400, b"bad request\r\n")
+        self.reply(404, b"not found\r\n")
+
+    def up_start(self, name, size):
+        st = self.state
+        name = safe_msx_name(name)
+        if size < 0 or size > MAX_UPLOAD:
+            return self.reply(413, b"too large\r\n")
+        with st.lock:
+            try:
+                os.makedirs(st.inbox, exist_ok=True)
+                if shutil.disk_usage(st.inbox).free < size + 16 * 1024 * 1024:
+                    return self.reply(507, b"no space\r\n")
+                u = Upload(name, size, st.inbox, self.client_address[0])
+            except OSError as e:
+                st.log("upload", name, e)
+                return self.reply(507, b"cannot write\r\n")
+            old = st.uploads.pop(u.id, None)
+            if old:
+                old.drop("err")
+            st.uploads[u.id] = u
+            st.incoming.insert(0, u)
+            del st.incoming[HISTORY:]
+            st.log("upload start", name, size)
+            st.touch()
+        self.reply(200, f"{u.id:04X}\r\n".encode("ascii"))
+
+    def up_chunk(self, up_id, off, body, crc):
+        st = self.state
+        if crc16_fast(body) != crc:
+            with st.lock:
+                u = st.uploads.get(up_id)
+                if u:
+                    u.retries += 1
+            return self.reply(400, b"crc\r\n")
+        with st.lock:
+            u = st.uploads.get(up_id)
+            if not u:
+                return self.reply(410, b"gone\r\n")
+            u.last = time.time()
+            if off == u.received and off + len(body) <= u.size:
+                try:
+                    u.fh.write(body)
+                except OSError:
+                    return self.reply(507, b"cannot write\r\n")
+                u.received += len(body)
+            elif off + len(body) <= u.received:
+                u.retries += 1  # sent again: our answer got lost
+            else:
+                return self.reply(409, b"offset\r\n")
+            st.touch()
+        if st.fault and random.random() < st.fault:
+            kind = random.choice(("bad", "lost"))
+            st.log("FAULT", kind, u.name, hex(off))
+            if kind == "bad":   # as if the chunk came broken (it is already written:
+                return self.reply(400, b"fault\r\n")  # the MSX sends it again)
+            self.close_connection = True                 # chunk kept, answer lost
+            return
+        self.reply(200, b"OK\r\n")
+
+    def up_end(self, up_id):
+        st = self.state
+        with st.lock:
+            u = st.uploads.get(up_id)
+            if not u:
+                done = next((x for x in st.incoming if x.id == up_id and x.status == "ok"), None)
+                if done:  # asked again: our answer got lost
+                    return self.reply(200, (os.path.basename(done.final) + "\r\n").encode())
+                return self.reply(410, b"gone\r\n")
+            if u.received != u.size:
+                return self.reply(409, b"size\r\n")
+            try:
+                u.fh.flush()
+                os.fsync(u.fh.fileno())
+                u.fh.close()
+                u.fh = None
+                final = os.path.join(u.folder, free_name(u.folder, u.name))
+                os.rename(u.tmp, final)
+            except OSError as e:
+                st.log("upload end", u.name, e)
+                del st.uploads[up_id]
+                u.drop("err")
+                st.touch()
+                return self.reply(507, b"cannot write\r\n")
+            del st.uploads[up_id]
+            u.final = final
+            u.status = "ok"
+            u.finished = time.time()
+            st.log("upload done", final)
+            st.touch()
+        notify("Recibido del MSX", f"{os.path.basename(final)} ({human(u.size)})")
+        self.reply(200, (os.path.basename(final) + "\r\n").encode())
+
+    def up_cancel(self, up_id):
+        st = self.state
+        with st.lock:
+            u = st.uploads.pop(up_id, None)
+            if u:
+                u.drop("cancelled")
+                st.touch()
+        self.reply(200, b"OK\r\n")
 
     def get_queue(self):
         st = self.state
@@ -824,6 +1048,10 @@ def handle_command(state, req, stop):
         return {"ok": True}
     if cmd == "status":
         return {"ok": True, "state": state.snapshot()}
+    if cmd == "inbox":
+        if req.get("dir"):
+            return {"ok": True, "inbox": state.set_inbox(req["dir"])}
+        return {"ok": True, "inbox": state.inbox}
     if cmd == "remote":
         r = state.remote
         op = req.get("op")
@@ -962,6 +1190,10 @@ def cmd_status(args):
         print(f"  {i['id']:>4} {i['status']:<8} {i['name']:<12} {i['done']}/{i['size']}  {i['path']}")
     for i in st["history"][:5]:
         print(f"  {i['id']:>4} {i['status']:<8} {i['name']:<12} {i['size']}")
+    if st.get("incoming"):
+        print("Del MSX ->", st.get("inbox", ""))
+        for u in st["incoming"][:5]:
+            print(f"       {u['status']:<9} {u['name']:<12} {u['done']}/{u['size']}")
 
 
 def cmd_remote(args):
@@ -1211,7 +1443,7 @@ def cmd_send(args):
 PICK_SCRIPT = r"""
 import os, sys
 from gi.repository import Gio, GLib
-title, folder = sys.argv[1], sys.argv[2]
+title, folder, kind = sys.argv[1], sys.argv[2], sys.argv[3]
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 loop = GLib.MainLoop()
 uris = []
@@ -1227,7 +1459,9 @@ token = "msxdrop%d" % os.getpid()
 predicted = "/org/freedesktop/portal/desktop/request/%s/%s" % (
     bus.get_unique_name()[1:].replace(".", "_"), token)
 sub(predicted)
-opts = {"handle_token": GLib.Variant("s", token), "multiple": GLib.Variant("b", True)}
+opts = {"handle_token": GLib.Variant("s", token), "multiple": GLib.Variant("b", kind == "files")}
+if kind == "dir":
+    opts["directory"] = GLib.Variant("b", True)
 if folder:
     opts["current_folder"] = GLib.Variant("ay", os.fsencode(folder) + b"\0")
 h = bus.call_sync("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
@@ -1259,7 +1493,7 @@ def pick_files(title):
     if not os.path.isdir(folder):
         folder = ""
     try:
-        r = subprocess.run(["/usr/bin/python3", "-I", "-c", PICK_SCRIPT, title, folder],
+        r = subprocess.run(["/usr/bin/python3", "-I", "-c", PICK_SCRIPT, title, folder, "files"],
                            capture_output=True, text=True)
         ok = r.returncode == 0
     except OSError:
@@ -1273,6 +1507,51 @@ def pick_files(title):
         with open(last_dir_file(), "w") as f:
             f.write(os.path.dirname(os.path.abspath(files[0])) + "\n")
     return files
+
+
+def pick_folder(title, start):
+    try:
+        r = subprocess.run(["/usr/bin/python3", "-I", "-c", PICK_SCRIPT, title,
+                            start if os.path.isdir(start) else "", "dir"],
+                           capture_output=True, text=True)
+        ok = r.returncode == 0
+    except OSError:
+        ok = False
+    if not ok:
+        r = subprocess.run(["omarchy-file-select", "--title", title, "--directory"],
+                           capture_output=True, text=True)
+    out = [l for l in r.stdout.splitlines() if l]
+    return out[0] if out else None
+
+
+def cmd_inbox(args):
+    """Show or change the folder for files from MSXSEND."""
+    try:
+        current = call_raw({"cmd": "inbox"})["inbox"]
+        running = True
+    except OSError:
+        current, running = inbox_dir(load_config()), False
+    new = args.dir
+    if args.pick:
+        new = pick_folder("Carpeta para lo que llegue del MSX", current)
+        if not new:
+            return
+    if new:
+        if running:
+            current = call({"cmd": "inbox", "dir": new})["inbox"]
+        else:
+            new = os.path.abspath(os.path.expanduser(new))
+            os.makedirs(new, exist_ok=True)
+            cfg = load_config()
+            cfg["inbox"] = new
+            save_config(cfg)
+            current = new
+    if args.open:
+        os.makedirs(current, exist_ok=True)
+        subprocess.Popen(["xdg-open", current], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        return
+    print(current)
 
 
 def cmd_pick(args):
@@ -1370,6 +1649,12 @@ def main():
     s.set_defaults(func=cmd_resend)
 
     sub.add_parser("clear", help="vaciar el historial").set_defaults(func=cmd_clear)
+
+    s = sub.add_parser("inbox", help="carpeta donde se guarda lo que manda MSXSEND")
+    s.add_argument("dir", nargs="?", help="nueva carpeta")
+    s.add_argument("--pick", action="store_true", help="elegirla con el selector")
+    s.add_argument("--open", action="store_true", help="abrirla en el gestor de archivos")
+    s.set_defaults(func=cmd_inbox)
 
     s = sub.add_parser("remote", help="manejar el MSX que tiene MSXR cargado")
     s.add_argument("op", choices=["screen", "type", "paste", "console", "info", "put", "get", "run"])
