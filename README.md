@@ -1,9 +1,15 @@
-# MSXDrop
+# MSXRemote
 
-Envía archivos del PC a un MSX por wifi o por red, al estilo de LocalSend. El MSX los guarda en su disco (SD, CF, IDE) con MSX-DOS 2 o Nextor y cualquier implementación UNAPI TCP/IP: el ESP del MSXBook o del SM-X, GR8NET, Obsonet o UnapiNet en openMSX.
+Conecta un MSX con el PC por wifi o por red: archivos en los dos sentidos y control del MSX desde el PC. Necesita MSX-DOS 2 o Nextor y cualquier implementación UNAPI TCP/IP: el ESP del MSXBook o del SM-X, GR8NET, Obsonet o UnapiNet en openMSX.
 
-- **PC:** un servicio pequeño (`msxdrop`, Python sin dependencias) y un icono en la barra de Omarchy.
-- **MSX:** `MSXDROP.COM` (3 KB, ensamblador Z80). Se queda esperando y guarda lo que le mandas.
+| En el MSX | Qué hace |
+| --- | --- |
+| `MSXDROP.COM` | Recibe los archivos que mandas desde el PC, al estilo de LocalSend. |
+| `MSXSEND.COM` | Manda archivos del MSX al PC. |
+| `MSXR.BIN` | Residente para BASIC: desde el PC tecleas en el MSX, lees su pantalla, pegas listados, pasas archivos y usas una consola. |
+
+- **PC:** un servicio pequeño (`msxdrop`, Python sin dependencias) y un plugin para la barra de Omarchy.
+- **MSX:** los tres programas, en ensamblador Z80, de 3 a 4 KB cada uno. Están ya compilados en [Releases](../../releases).
 
 No hay seguridad en el protocolo: está pensado para una red local y para un Z80. La seguridad de la wifi la pone WPA2, y el cifrado lo hace el ESP.
 
@@ -59,13 +65,13 @@ msxdrop remove-ap
 Si usas ufw (Omarchy lo trae activo), abre el puerto del servidor a la red local y a la red del punto de acceso:
 
 ```sh
-sudo ufw allow from 192.168.15.0/24 to any port 8090 proto tcp comment msxdrop
+sudo ufw allow from 192.168.1.0/24 to any port 8090 proto tcp comment msxdrop
 sudo ufw allow from 10.42.0.0/24 to any port 8090 proto tcp comment msxdrop
 sudo ufw allow from 10.42.0.0/24 to any port 53 comment msxdrop-ap
 sudo ufw allow in to any port 67 proto udp comment msxdrop-ap-dhcp
 ```
 
-Cambia 192.168.15.0/24 por tu red. Las dos últimas reglas solo hacen falta con el punto de acceso propio.
+Cambia 192.168.1.0/24 por tu red. Las dos últimas reglas solo hacen falta con el punto de acceso propio.
 
 ## Red wifi propia (adaptador USB)
 
@@ -180,7 +186,7 @@ En el MSXBook (ESP con UNAPI en ROM) leer la pantalla tarda unos 0,3 s, teclear 
 MSXR solo atiende cuando el MSX espera una tecla: en el `Ok` o en un `INPUT`. `INKEY$` no espera, así que un programa en un bucle de `INKEY$` no deja paso al PC. Mientras un programa calcula, el PC espera su turno. El MSX abre una conexión TCP al puerto 8092 del PC (el de MSXDrop + 2) y la mantiene abierta. Con ufw hay que abrirlo:
 
 ```sh
-sudo ufw allow from 192.168.15.0/24 to any port 8092 proto tcp comment msxdrop-remote
+sudo ufw allow from 192.168.1.0/24 to any port 8092 proto tcp comment msxdrop-remote
 ```
 
 ## Protocolo
