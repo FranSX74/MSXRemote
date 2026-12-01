@@ -37,6 +37,11 @@ _DELETE:        equ     4Dh
 _RENAME:        equ     4Eh
 _FLUSH:         equ     5Fh
 H_CHGE:         equ     0FDC2h
+H_ERRO:         equ     0FFB1h
+PROCNM:         equ     0FD89h
+SAVTXT:         equ     0F6AFh
+SAVSTK:         equ     0F6B1h
+NEWSTT:         equ     4601h
 HIMEM:          equ     0FC4Ah
 ARG:            equ     0F847h
 JIFFY:          equ     0FC9Eh
@@ -200,41 +205,81 @@ INSTALL2:
         ld      (STUB_BASE),de
         ld      bc,STUB_LEN
         ldir
+        ; relocate
+        ld      ix,RELOCS
+        ld      b,NRELOCS
+.rel:   ld      l,(ix+0)
+        ld      h,(ix+1)
+        ld      de,(STUB_BASE)
+        add     hl,de                   ; HL = address of the word
+        ld      a,(hl)
+        add     a,e
+        ld      (hl),a
+        inc     hl
+        ld      a,(hl)
+        adc     a,d
+        ld      (hl),a
+        inc     ix
+        inc     ix
+        djnz    .rel
+        ; segment and mapper routines
         ld      ix,(STUB_BASE)
+        ld      de,VSEG
+        add     ix,de
         ld      a,(SEGNUM)
-        ld      (ix+STUB_SEG+1-STUB_START),a
+        ld      (ix+0),a
+        ld      ix,(STUB_BASE)
+        ld      de,J_GET
+        add     ix,de
         ld      hl,(MAPJT)
         ld      de,27h                  ; GET_P2
         add     hl,de
-        ld      (ix+STUB_GETP2+1-STUB_START),l
-        ld      (ix+STUB_GETP2+2-STUB_START),h
+        ld      (ix+1),l
+        ld      (ix+2),h
         ld      de,0FFFDh               ; PUT_P2 = GET_P2 - 3
         add     hl,de
-        ld      (ix+STUB_PUTP2A+1-STUB_START),l
-        ld      (ix+STUB_PUTP2A+2-STUB_START),h
-        ld      (ix+STUB_PUTP2B+1-STUB_START),l
-        ld      (ix+STUB_PUTP2B+2-STUB_START),h
-
-        ; chain H.CHGE
+        ld      (ix+4),l
+        ld      (ix+5),h
+        ; chain the hooks
         di
         ld      hl,H_CHGE
-        ld      de,(STUB_BASE)
-        push    de
-        ld      bc,STUB_OLD-STUB_START
-        ex      de,hl
-        add     hl,bc
-        ex      de,hl
-        ld      bc,5
-        ldir
-        pop     hl
-        ld      bc,STUB_HOOK-STUB_START
-        add     hl,bc
-        ld      a,0C3h
-        ld      (H_CHGE),a
-        ld      (H_CHGE+1),hl
+        ld      de,STUB_OLD
+        ld      bc,STUB_HOOK
+        call    CHAIN
+        ld      hl,H_ERRO
+        ld      de,STUB_OLDE
+        ld      bc,STUB_ERRO
+        call    CHAIN
         ei
         ld      hl,S_ACTIVE
         jp      PUTS
+
+;--- Hook HL: its 5 bytes go to stub offset DE, then it jumps to offset BC
+CHAIN:
+        push    hl
+        push    bc
+        ld      hl,(STUB_BASE)
+        add     hl,de
+        ex      de,hl                   ; DE = stub copy
+        pop     bc
+        pop     hl
+        push    hl
+        push    bc
+        ld      bc,5
+        ldir
+        pop     bc
+        pop     hl
+        ld      (hl),0C3h
+        inc     hl
+        push    hl
+        ld      hl,(STUB_BASE)
+        add     hl,bc
+        ex      de,hl
+        pop     hl
+        ld      (hl),e
+        inc     hl
+        ld      (hl),d
+        ret
 
 ;--- Mapper support routines: CY if missing. MAPJT = jump table.
 GET_MAPPER:
@@ -346,33 +391,93 @@ STUB_IMAGE:
         .phase  0
 STUB_START:
 STUB_SIG:       db      "MSXR"
-STUB_HOOK:
+STUB_HOOK:                              ; H.CHGE: BASIC waits for a key
         push    af
         push    bc
         push    de
         push    hl
         push    ix
         push    iy
-STUB_GETP2:
-        call    0                       ; GET_P2
-        push    af
-STUB_SEG:
-        ld      a,0
-STUB_PUTP2A:
-        call    0                       ; PUT_P2
-        call    8000h                   ; agent entry
-        pop     af
-STUB_PUTP2B:
-        call    0                       ; PUT_P2: back to BASIC's segment
+R1:     call    MAPIN
+        call    8000h                   ; agent: serve the PC
+R2:     call    MAPOUT
         pop     iy
         pop     ix
         pop     hl
         pop     de
         pop     bc
         pop     af
-STUB_OLD:       ds      5,0C9h          ; previous H.CHGE contents
+STUB_OLD:       ds      5,0C9h          ; previous H.CHGE
+
+STUB_ERRO:                              ; H.ERRO: maybe our CALL
+        push    de
+        push    hl
+        ld      a,e
+        cp      2                       ; Syntax error, as after an unknown CALL
+        jr      nz,ERRO_NO
+        ld      hl,PROCNM
+        ld      a,(hl)
+        cp      'M'
+        jr      nz,ERRO_NO
+        inc     hl
+        ld      a,(hl)
+        cp      'S'
+        jr      nz,ERRO_NO
+        inc     hl
+        ld      a,(hl)
+        cp      'X'
+        jr      nz,ERRO_NO
+        inc     hl
+        ld      a,(hl)
+        cp      'R'
+        jr      nz,ERRO_NO
+        inc     hl
+        ld      a,(hl)
+        or      a
+        jr      nz,ERRO_NO
+        ; the statement text may live in page 2: copy it to page 3 first
+        ld      hl,(SAVTXT)
+R3:     ld      de,STUB_TXT
+        ld      bc,64
+        ldir
+R4:     call    MAPIN
+R5:     ld      hl,STUB_TXT
+        call    8003h                   ; A = 0 not ours, else BC = length
+        push    af
+        push    bc
+R6:     call    MAPOUT
+        pop     bc
+        pop     af
+        or      a
+        jr      z,ERRO_NO
+        ; continue with the next statement
+        pop     hl
+        pop     de
+        ld      hl,(SAVTXT)
+        add     hl,bc
+        ld      sp,(SAVSTK)
+        jp      NEWSTT
+ERRO_NO: pop     hl
+        pop     de
+STUB_OLDE:      ds      5,0C9h          ; previous H.ERRO
+
+MAPIN:
+R7:     call    J_GET
+R8:     ld      (VSAVE),a
+R9:     ld      a,(VSEG)
+R10:    jp      J_PUT
+MAPOUT:
+R11:    ld      a,(VSAVE)
+R12:    jp      J_PUT
+J_GET:  jp      0                       ; GET_P2
+J_PUT:  jp      0                       ; PUT_P2
+VSEG:           db      0
+VSAVE:          db      0
+STUB_TXT:       ds      64
 STUB_END:
         .dephase
+RELOCS:         dw      R1+1, R2+1, R3+1, R4+1, R5+1, R6+1, R7+1, R8+1, R9+1, R10+1, R11+1, R12+1
+NRELOCS:        equ     12
 STUB_LEN:       equ     STUB_END-STUB_START
 
 ;==============================================================================
@@ -382,7 +487,8 @@ STUB_LEN:       equ     STUB_END-STUB_START
 SEG_IMAGE:
         .phase  8000h
 SEG_START:
-        jp      POLL
+        jp      POLL                    ; 8000h: from H.CHGE
+        jp      CALL_CMD                ; 8003h: from H.ERRO
 
 ; --- state
 BUSY:           db      0
@@ -575,6 +681,329 @@ NAMBASE:        dw      0
 PATBASE:        dw      0
 STRIDE:         db      0
 LEFT:           db      0
+
+;==============================================================================
+; CALL MSXR            status
+; CALL MSXR("OFF")     stop serving the PC (and drop the connection)
+; CALL MSXR("ON")      serve again
+; CALL MSXR("a.b.c.d[:port]")   use this PC instead of the UDP announcement
+; HL = copy of the statement text. Returns A=0 if it is not ours,
+; else A=1 and BC = length of the statement.
+;==============================================================================
+
+CALL_CMD:
+        ld      (TXT0),hl
+        ; SAVTXT points at the separator before the statement: ':' or the
+        ; zero that ends the previous line (then link and line number follow)
+        ld      a,(hl)
+        cp      ':'
+        jr      z,.sep1
+        or      a
+        jr      nz,.sep
+        ld      de,4
+        add     hl,de
+.sep1:  inc     hl
+.sep:   call    SKIPSP
+        cp      0CAh                    ; CALL token
+        jr      z,.c1
+        cp      '_'
+        jr      nz,.not
+.c1:    inc     hl
+        call    SKIPSP
+.name:  ld      a,(hl)                  ; the name (BASIC already checked it)
+        call    ISALNUM
+        jr      nc,.args
+        inc     hl
+        jr      .name
+.args:  call    SKIPSP
+        xor     a
+        ld      (ARGBUF),a
+        ld      a,(hl)
+        cp      '('
+        jr      nz,.end
+        inc     hl
+        call    SKIPSP
+        cp      '"'
+        jr      nz,.not
+        inc     hl
+        ld      de,ARGBUF
+        ld      b,24
+.str:   ld      a,(hl)
+        cp      '"'
+        jr      z,.strend
+        or      a
+        jr      z,.not
+        and     0DFh                    ; upper case (digits and . : stay put)
+        bit     6,(hl)
+        jr      nz,.up
+        ld      a,(hl)
+.up:    ld      (de),a
+        inc     de
+        inc     hl
+        djnz    .str
+        jr      .not
+.strend:
+        xor     a
+        ld      (de),a
+        inc     hl
+        call    SKIPSP
+        cp      ')'
+        jr      nz,.not
+        inc     hl
+.end:   call    SKIPSP
+        or      a
+        jr      z,.ok
+        cp      ':'
+        jr      nz,.not
+.ok:    ld      de,(TXT0)
+        or      a
+        sbc     hl,de
+        push    hl
+        call    RUN_CMD
+        pop     bc
+        ld      a,1
+        ret
+.not:   xor     a
+        ret
+
+SKIPSP: ld      a,(hl)
+        cp      ' '
+        ret     nz
+        inc     hl
+        jr      SKIPSP
+
+;--- CY if A is a letter or a digit
+ISALNUM:
+        cp      '0'
+        ccf
+        ret     nc
+        cp      '9'+1
+        ret     c
+        and     0DFh
+        cp      'A'
+        ccf
+        ret     nc
+        cp      'Z'+1
+        ret
+
+RUN_CMD:
+        ld      a,(INITED)
+        or      a
+        call    z,INIT
+        ld      hl,ARGBUF
+        ld      a,(hl)
+        or      a
+        jr      z,STATUS
+        ld      de,S_OFF
+        call    STREQ
+        jr      z,.off
+        ld      de,S_ON
+        call    STREQ
+        jr      z,.on
+        call    PARSE_IP
+        ld      hl,S_BADARG
+        jp      c,PUTS2
+        ld      a,(NSTATE)
+        cp      2
+        call    nc,DROP_CONN            ; reconnect to the new address
+        ld      a,(UDPCONN)
+        inc     a
+        jr      z,.noudp
+        dec     a
+        ld      b,a
+        ld      a,TCPIP_UDP_CLOSE
+        call    UNAPI
+        ld      a,0FFh
+        ld      (UDPCONN),a
+.noudp: ld      a,1
+        ld      (NSTATE),a
+        ld      hl,(JIFFY)
+        ld      (T_NEXT),hl
+        jr      STATUS
+.off:   ld      a,(NSTATE)
+        cp      2
+        call    nc,DROP_CONN
+        ld      a,2
+        ld      (DISABLED),a            ; 2 = off by the user
+        jr      STATUS
+.on:    ld      a,(DISABLED)
+        cp      2
+        jr      nz,STATUS
+        xor     a
+        ld      (DISABLED),a
+
+STATUS:
+        ld      hl,S_ST
+        call    PUTS2
+        ld      a,(DISABLED)
+        or      a
+        jr      z,.act
+        ld      hl,S_STOFF
+        dec     a
+        jp      nz,PUTS2
+        ld      hl,S_STNONET
+        jp      PUTS2
+.act:   ld      a,(NSTATE)
+        or      a
+        ld      hl,S_STSEEK
+        jp      z,PUTS2
+        cp      3
+        ld      hl,S_STCONN
+        jr      z,.ip
+        ld      hl,S_STWAIT
+.ip:    call    PUTS2
+        ld      hl,SRV_IP
+        ld      b,4
+.l:     push    bc
+        push    hl
+        ld      l,(hl)
+        ld      h,0
+        call    PUTDEC
+        pop     hl
+        pop     bc
+        inc     hl
+        dec     b
+        jr      z,.port
+        ld      a,'.'
+        call    CHPUT
+        jr      .l
+.port:  ld      a,':'
+        call    CHPUT
+        ld      hl,(SRV_PORT)
+        call    PUTDEC
+        ld      hl,S_CRLF
+        jr      PUTS2
+
+;--- Z if the zero-terminated strings at HL and DE are equal
+STREQ:  push    hl
+.l:     ld      a,(de)
+        cp      (hl)
+        jr      nz,.x
+        or      a
+        jr      z,.x
+        inc     hl
+        inc     de
+        jr      .l
+.x:     pop     hl
+        ret
+
+;--- "a.b.c.d[:port]" at HL into SRV_IP/SRV_PORT. CY on error.
+PARSE_IP:
+        ld      de,SRV_IP
+        ld      b,4
+.oct:   push    bc
+        push    de
+        call    GETNUM
+        pop     de
+        pop     bc
+        ret     c
+        ld      a,d
+        or      a
+        scf
+        ret     nz
+        ld      a,e
+        ld      (SRV_IP_T),a
+        push    hl
+        ld      hl,SRV_IP_T
+        ldi
+        inc     bc
+        pop     hl
+        dec     b
+        jr      z,.port
+        ld      a,(hl)
+        cp      '.'
+        scf
+        ret     nz
+        inc     hl
+        jr      .oct
+.port:  ld      de,8090+REMOTE_OFFSET
+        ld      a,(hl)
+        cp      ':'
+        jr      nz,.set
+        inc     hl
+        call    GETNUM
+        ret     c
+.set:   ld      (SRV_PORT),de
+        ld      a,(hl)
+        or      a
+        ret     z
+        scf
+        ret
+SRV_IP_T:       db      0
+
+;--- Decimal number at HL into DE. CY if there is none.
+GETNUM: ld      de,0
+        ld      a,(hl)
+        sub     '0'
+        cp      10
+        ccf
+        ret     c
+.l:     ld      a,(hl)
+        sub     '0'
+        cp      10
+        ccf
+        ccf
+        ret     nc                      ; NC: done
+        push    hl
+        ld      h,d
+        ld      l,e
+        add     hl,hl
+        add     hl,hl
+        add     hl,de
+        add     hl,hl                   ; *10
+        ld      e,a
+        ld      d,0
+        add     hl,de
+        ex      de,hl
+        pop     hl
+        inc     hl
+        jr      .l
+
+PUTS2:  ld      a,(hl)
+        or      a
+        ret     z
+        call    CHPUT
+        inc     hl
+        jr      PUTS2
+
+;--- HL in decimal, no leading zeros
+PUTDEC: ld      de,-10000
+        ld      b,0
+        call    .d
+        ld      de,-1000
+        call    .d
+        ld      de,-100
+        call    .d
+        ld      de,-10
+        call    .d
+        ld      a,l
+        add     a,'0'
+        jp      CHPUT
+.d:     ld      a,'0'-1
+.l:     inc     a
+        add     hl,de
+        jr      c,.l
+        sbc     hl,de
+        cp      '0'
+        jr      nz,.p
+        inc     b
+        dec     b
+        ret     z                       ; leading zero
+.p:     ld      b,1
+        jp      CHPUT
+
+TXT0:           dw      0
+ARGBUF:         ds      26
+S_OFF:          db      "OFF",0
+S_ON:           db      "ON",0
+S_ST:           db      "MSXR: ",0
+S_STOFF:        db      "apagado (CALL MSXR(",34,"ON",34,"))",13,10,0
+S_STNONET:      db      "sin TCP/IP UNAPI",13,10,0
+S_STSEEK:       db      "buscando el PC",13,10,0
+S_STWAIT:       db      "conectando a ",0
+S_STCONN:       db      "conectado a ",0
+S_BADARG:       db      "Uso: CALL MSXR(",34,"ON|OFF|a.b.c.d[:puerto]",34,")",13,10,0
+S_CRLF:         db      13,10,0
 
 ;--- NZ if the keyboard buffer has a key
 KEY_WAITING:

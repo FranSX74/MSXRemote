@@ -105,6 +105,41 @@ Compilar (necesita [Nestor80](https://github.com/Konamiman/Nestor80)):
 msx/build.sh               # deja msx/build/MSXDROP.COM
 ```
 
+## MSXR: el MSX en BASIC, manejado desde el PC
+
+`MSXR.BIN` es un residente para MSX-BASIC (necesita Nextor o MSX-DOS 2, por las rutinas del mapper). Mientras BASIC espera una tecla, atiende al PC:
+- el PC puede teclear en el MSX y leer su pantalla;
+- puede mandar y pedir archivos;
+- la cola normal del panel también llega por él.
+
+Así puedes cargar un programa BASIC desde el PC, ejecutarlo y ver el resultado sin tocar el MSX.
+
+```
+BLOAD"MSXR.BIN",R          en BASIC (o en la última línea de un programa)
+CALL MSXR                  estado
+CALL MSXR("OFF")           dejar de atender al PC; "ON" para volver
+CALL MSXR("192.168.1.20")  usar ese PC si no llega el anuncio UDP
+```
+
+Al cargarlo, MSXR teclea solo una línea `CLEAR200,...:DEFUSR=...:Q=USR(0)`. Con ella BASIC le hace sitio, unos 200 bytes bajo HIMEM. El resto vive en un segmento propio del mapper, así que BASIC casi no pierde memoria.
+
+En el PC:
+
+```
+msxdrop remote info               ¿está conectado?
+msxdrop remote screen             la pantalla de texto del MSX
+msxdrop remote type 'LIST\n'      teclear (\n = Enter)
+msxdrop remote put ARCHIVO [NOMBRE.EXT] [-o]
+msxdrop remote get NOMBRE.EXT [DESTINO]
+msxdrop remote run PROG.BAS       enviarlo, LOAD, RUN y mostrar la pantalla al volver a Ok
+```
+
+MSXR solo atiende cuando el MSX espera una tecla: en el `Ok`, en un `INPUT` o en un `INKEY$` que espera. Mientras un programa calcula, el PC espera su turno. El MSX abre una conexión TCP al puerto 8092 del PC (el de MSXDrop + 2) y la mantiene abierta. Con ufw hay que abrirlo:
+
+```sh
+sudo ufw allow from 192.168.15.0/24 to any port 8092 proto tcp comment msxdrop-remote
+```
+
 ## Protocolo
 
 HTTP/1.0, una petición por conexión. Los números van en hexadecimal.

@@ -79,6 +79,16 @@ printf '10 CLS\r\n20 FOR I=1 TO 5\r\n30 PRINT "CUADRADO";I;"=";I*I\r\n40 NEXT\r\
 echo "--- remote run"; cat "$run/run.txt"
 grep -q "CUADRADO 5 = 25" "$run/run.txt" && echo "OK    remote run" || { echo "FALLO remote run"; fails=$((fails + 1)); }
 
+# CALL MSXR from direct mode and from a program (it must go on with the next statement)
+"$msxdrop" remote type 'NEW\nCLS\nCALL MSXR\n10 _MSXR:PRINT "SIGUE";2+3\nRUN\nCALL MSXR("9.9.9")\nCALL NOEXISTE\n'
+sleep 1
+"$msxdrop" remote screen > "$run/call.txt"
+echo "--- CALL"; grep -v '^$' "$run/call.txt"
+grep -q "MSXR: conectado a 127.0.0.1:8092" "$run/call.txt" && echo "OK    CALL MSXR" || { echo "FALLO CALL MSXR"; fails=$((fails + 1)); }
+grep -q "SIGUE 5" "$run/call.txt" && echo "OK    _MSXR en programa sigue" || { echo "FALLO _MSXR en programa"; fails=$((fails + 1)); }
+grep -q "Uso: CALL MSXR" "$run/call.txt" && echo "OK    argumento malo" || { echo "FALLO argumento malo"; fails=$((fails + 1)); }
+grep -q "Syntax error" "$run/call.txt" && echo "OK    otros CALL dan error" || { echo "FALLO otros CALL"; fails=$((fails + 1)); }
+
 wait $emu
 python3 -I -c "
 import socket,sys
