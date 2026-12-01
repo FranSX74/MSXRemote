@@ -90,6 +90,7 @@ DEF_REMOTE:     equ     8092
 T_DISC:         equ     300             ; announcement wait before the gateway
 
 ; --- Timing, in jiffies
+ERR_NO_FREE_CONN: equ   9
 T_RETRY:        equ     120             ; between connection attempts
 T_ESTAB:        equ     300             ; to reach ESTABLISHED
 T_BEAT:         equ     120             ; heartbeat to the PC
@@ -1324,7 +1325,14 @@ ST_OPEN:
         ld      a,TCPIP_TCP_OPEN
         call    UNAPI
         or      a
+        jr      z,.opened
+        cp      ERR_NO_FREE_CONN
         jr      nz,RETRY_LATER
+        ld      b,0                     ; stale connections fill the stack
+        ld      a,TCPIP_TCP_ABORT       ; (the ESP after many failed tries):
+        call    UNAPI                   ; free them all, try again later
+        jr      RETRY_LATER
+.opened:
         ld      a,b
         ld      (CONN),a
         ld      hl,(JIFFY)
