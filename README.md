@@ -8,7 +8,7 @@ Conecta un MSX con el PC por wifi o por red: archivos en los dos sentidos y cont
 | `MSXSEND.COM` | Manda archivos del MSX al PC. |
 | `MSXR.BIN` | Residente para BASIC: desde el PC tecleas en el MSX, lees su pantalla, pegas listados, pasas archivos y usas una consola. |
 
-- **PC:** un servicio pequeño (`msxdrop`, Python sin dependencias) y un plugin para la barra de Omarchy.
+- **PC:** un servicio pequeño (`msxdrop`, Python sin dependencias) con una página web para manejarlo. En el escritorio Linux Omarchy hay además un plugin para la barra.
 - **MSX:** los tres programas, en ensamblador Z80, de 3 a 4 KB cada uno. Están ya compilados en [Releases](../../releases).
 
 No hay seguridad en el protocolo: está pensado para una red local y para un Z80. La seguridad de la wifi la pone WPA2, y el cifrado lo hace el ESP.
@@ -30,7 +30,7 @@ Para que sea fiable aunque el ESP vaya justo:
 
 ## La página web (Windows, macOS y Linux)
 
-El servicio sirve una página en **http://localhost:8090/** que hace lo mismo que el panel de Omarchy:
+El servicio sirve una página en **http://localhost:8090/** desde la que puedes:
 - arrastrar archivos para mandarlos al MSX, con la cola, el progreso, cancelar y reenviar;
 - ver lo que llega con MSXSEND, descargarlo, y abrir o cambiar la carpeta;
 - con MSXR: la pantalla del MSX en vivo (haz clic y escribe), teclear un texto o listado, y pedir o dejar un archivo en el disco del MSX.
@@ -39,7 +39,7 @@ Sale en español o en inglés según el idioma del navegador, en modo claro u os
 
 Solo responde desde el propio PC. El puerto 8090 está abierto a la red para el MSX, pero desde otro equipo la página y su API devuelven 403.
 
-Sin Omarchy, basta con Python 3:
+Para arrancarla basta con Python 3:
 
 ```sh
 python3 pc/msxdrop ui        # arranca el servicio y abre el navegador (Ctrl+C lo para)
