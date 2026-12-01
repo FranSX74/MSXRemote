@@ -431,16 +431,32 @@ class State:
         self.touch()
 
 
+VIRTUAL_DEVS = ("docker", "br-", "veth", "virbr", "tun", "tap", "bmsx", "lo", "bridge", "utun", "vboxnet")
+
+
 def local_addresses():
     out = []
-    try:
+    try:  # Linux
         r = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True)
         for line in r.stdout.splitlines():
             parts = line.split()
             dev, addr = parts[1], parts[3].split("/")[0]
-            if dev.startswith(("docker", "br-", "veth", "virbr", "tun", "tap", "bmsx")):
+            if not dev.startswith(VIRTUAL_DEVS):
+                out.append({"dev": dev, "ip": addr})
+        return out
+    except OSError:
+        pass
+    try:  # FreeBSD, macOS
+        r = subprocess.run(["ifconfig"], capture_output=True, text=True)
+        dev = None
+        for line in r.stdout.splitlines():
+            if line and not line[0].isspace():
+                dev = line.split(":")[0]
                 continue
-            out.append({"dev": dev, "ip": addr})
+            parts = line.split()
+            if len(parts) > 1 and parts[0] == "inet" and dev and not dev.startswith(VIRTUAL_DEVS) \
+                    and not parts[1].startswith(("127.", "169.254.")):
+                out.append({"dev": dev, "ip": parts[1]})
     except OSError:
         pass
     return out
