@@ -141,7 +141,7 @@ msxdrop remote console            la pantalla del MSX en el terminal; lo que esc
 En el panel, con MSXR conectado, salen dos botones: "Pegar en el MSX" y "Consola".
 
 - **Pegar** convierte los saltos de línea en Enter y los acentos al juego de caracteres del MSX. Avisa si una línea pasa de 255 caracteres.
-- **La consola** pide la pantalla poco, porque el ESP es lento: cada 0,5 s durante 3 s después de una tecla, y cada 2 s en reposo (`--interval` lo cambia). Las flechas, HOME, INS, DEL, BS, ESC y F1 a F5 funcionan. Ctrl+] sale.
+- **La consola** pide la pantalla poco, porque el ESP es lento: cada 0,5 s durante 3 s después de una tecla, y cada 2 s en reposo (`--interval` lo cambia). Las flechas, HOME, INS, DEL, BS, ESC y F1 a F5 funcionan. Ctrl+Q o F10 salen.
 - CTRL+STOP no se puede mandar desde el PC: el MSX lo lee del teclado, no del búfer de teclas.
 
 MSXR sigue vivo tras `CALL SYSTEM`: en el `A>` de MSX-DOS 2 el PC puede teclear y leer la pantalla, pero no pasar archivos (el núcleo de DOS está ocupado leyendo la línea). Para eso, `BASIC` y otra vez en el `Ok`. MSXR baja el techo de la memoria de DOS (HIMSAV, F349h) hasta su propio código para que ni DOS ni BASIC lo pisen.

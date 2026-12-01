@@ -1087,7 +1087,7 @@ CONSOLE_KEYS = {
     b"\x1bOS": b"list \r", b"\x1b[15~": b"run\r",                        # in BASIC
     b"\x7f": b"\x08", b"\n": b"\r",
 }
-CONSOLE_QUIT = b"\x1d"  # Ctrl+]
+CONSOLE_QUIT = (b"\x11", b"\x1d", b"\x1b[21~")  # Ctrl+Q, Ctrl+], F10
 
 
 def console_keys(raw):
@@ -1160,14 +1160,14 @@ def cmd_remote_console(args):
             if res.get("ok"):
                 sc = res["screen"]
                 every = fast if time.time() - st["last_key"] < fast_for else idle
-                msg = f" MSXR · Ctrl+] sale · pantalla cada {every:g} s"
+                msg = f" MSXR · Ctrl+Q sale · pantalla cada {every:g} s"
                 if not sc["lines"]:
                     msg = f" SCREEN {sc['mode']}: no es un modo de texto ·" + msg
                 if sc != st["shown"] or msg != st["msg"]:
                     st["shown"], st["msg"] = sc, msg
                     draw(sc, msg)
             else:
-                status(" " + res.get("error", "error") + " · Ctrl+] sale")
+                status(" " + res.get("error", "error") + " · Ctrl+Q sale")
                 every = idle
             wake.wait(every)
             wake.clear()
@@ -1183,14 +1183,14 @@ def cmd_remote_console(args):
             if not r:
                 continue
             raw = os.read(fd, 256)
-            if not raw or CONSOLE_QUIT in raw:
+            if not raw or any(q in raw for q in CONSOLE_QUIT):
                 break
             keys = console_keys(raw)
             if not keys:
                 continue
             res = call_raw({"cmd": "remote", "op": "type", "text": keys.decode("latin-1"), "wait": 0.3})
             if not res.get("ok"):
-                status(" " + res.get("error", "error") + " · Ctrl+] sale")
+                status(" " + res.get("error", "error") + " · Ctrl+Q sale")
             st["last_key"] = time.time()
             wake.set()
     finally:
