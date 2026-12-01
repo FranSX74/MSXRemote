@@ -38,6 +38,7 @@ _RENAME:        equ     4Eh
 _FLUSH:         equ     5Fh
 H_CHGE:         equ     0FDC2h
 H_ERRO:         equ     0FFB1h
+HIMSAV:         equ     0F349h
 PROCNM:         equ     0FD89h
 SAVTXT:         equ     0F6AFh
 SAVSTK:         equ     0F6B1h
@@ -46,6 +47,7 @@ HIMEM:          equ     0FC4Ah
 ARG:            equ     0F847h
 JIFFY:          equ     0FC9Eh
 EXPTBL:         equ     0FCC1h
+SLTTBL:         equ     0FCC5h
 LINLEN:         equ     0F3B0h
 CRTCNT:         equ     0F3B1h
 TXTNAM:         equ     0F3B3h
@@ -243,6 +245,17 @@ INSTALL2:
         add     hl,de
         ld      (ix+4),l
         ld      (ix+5),h
+        ; DOS 2 puts the top of the TPA at HIMSAV when it starts (CALL SYSTEM),
+        ; and Disk BASIC builds its work area under it. Move it below the stub
+        ; so neither of them overwrites it.
+        ld      hl,(STUB_BASE)
+        ld      de,(HIMSAV)
+        or      a
+        sbc     hl,de
+        jr      nc,.himok
+        ld      hl,(STUB_BASE)
+        ld      (HIMSAV),hl
+.himok:
         ; chain the hooks
         di
         ld      hl,H_CHGE
@@ -1365,6 +1378,11 @@ H_KEYS:
 
 H_FILE:
         push    hl
+        call    IN_DOS                  ; the DOS kernel is busy reading the line
+        pop     hl
+        ld      a,4
+        jr      nz,REPLY_F
+        push    hl
         call    XFER_ABORT              ; a previous one, if any
         pop     hl
         ld      a,(hl)                  ; 'O' = overwrite
@@ -1507,6 +1525,11 @@ XFER_ABORT:
 ;--- Send a whole file to the PC, right now
 H_UPLOAD:
         push    hl
+        call    IN_DOS
+        pop     hl
+        ld      a,4
+        jp      nz,UP_FAIL
+        push    hl
         call    XFER_ABORT
         pop     hl
         ld      de,FNAME
@@ -1574,6 +1597,7 @@ H_UPLOAD:
         jp      DOS
 .nofile:
         ld      a,2
+UP_FAIL:
         ld      (REPLYB),a
         ld      hl,0
         ld      (REPLYB+1),hl
@@ -1582,6 +1606,39 @@ H_UPLOAD:
         ld      hl,REPLYB
         ld      bc,5
         jp      SEND_FRAME
+
+;--- NZ if MSX-DOS is running: CHGET was called with RAM in page 1, not
+;    the BASIC ROM. Then the DOS kernel is inside a call and must not be
+;    called again, so files only go while BASIC waits.
+IN_DOS:
+        in      a,(0A8h)
+        ld      b,a
+        and     3                       ; page 0: the BIOS
+        ld      c,a
+        ld      a,b
+        rrca
+        rrca
+        and     3                       ; page 1
+        cp      c
+        ret     nz
+        ld      e,c
+        ld      d,0
+        ld      hl,EXPTBL
+        add     hl,de
+        bit     7,(hl)
+        ret     z                       ; same slot, not expanded
+        ld      hl,SLTTBL
+        add     hl,de
+        ld      a,(hl)                  ; its secondary register
+        ld      b,a
+        and     3
+        ld      c,a
+        ld      a,b
+        rrca
+        rrca
+        and     3
+        cp      c
+        ret
 
 ;--- DOS function C through the Disk BASIC entry
 DOS:    jp      BDOS_B

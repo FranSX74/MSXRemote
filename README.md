@@ -134,7 +134,11 @@ msxdrop remote get NOMBRE.EXT [DESTINO]
 msxdrop remote run PROG.BAS       enviarlo, LOAD, RUN y mostrar la pantalla al volver a Ok
 ```
 
-MSXR solo atiende cuando el MSX espera una tecla: en el `Ok`, en un `INPUT` o en un `INKEY$` que espera. Mientras un programa calcula, el PC espera su turno. El MSX abre una conexión TCP al puerto 8092 del PC (el de MSXDrop + 2) y la mantiene abierta. Con ufw hay que abrirlo:
+MSXR sigue vivo tras `CALL SYSTEM`: en el `A>` de MSX-DOS 2 el PC puede teclear y leer la pantalla, pero no pasar archivos (el núcleo de DOS está ocupado leyendo la línea). Para eso, `BASIC` y otra vez en el `Ok`. MSXR baja el techo de la memoria de DOS (HIMSAV, F349h) hasta su propio código para que ni DOS ni BASIC lo pisen.
+
+`test/demo.sh boot` y `test/demo.sh run` hacen una demostración completa en QblueMSX (`--slow` en `remote type` teclea como una persona).
+
+MSXR solo atiende cuando el MSX espera una tecla: en el `Ok` o en un `INPUT`. `INKEY$` no espera, así que un programa en un bucle de `INKEY$` no deja paso al PC. Mientras un programa calcula, el PC espera su turno. El MSX abre una conexión TCP al puerto 8092 del PC (el de MSXDrop + 2) y la mantiene abierta. Con ufw hay que abrirlo:
 
 ```sh
 sudo ufw allow from 192.168.15.0/24 to any port 8092 proto tcp comment msxdrop-remote

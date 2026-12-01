@@ -447,6 +447,13 @@ class RemoteExists(RuntimeError):
     pass
 
 
+class RemoteInDos(RuntimeError):
+    pass
+
+
+IN_DOS = "el MSX está en MSX-DOS: los archivos solo pasan con el MSX en BASIC"
+
+
 class RemoteCancelled(RuntimeError):
     pass
 
@@ -615,6 +622,8 @@ class Remote:
             self.replies.clear()
             self._send("F", (b"O" if overwrite else b"-") + name83.encode("ascii") + b"\0")
             _, st = self._reply("f", 20)
+            if st[0] == 4:
+                raise RemoteInDos(IN_DOS)
             if st[0] == 1:
                 raise RemoteExists(f"{name83} ya existe en el MSX (usa -o para sobrescribir)")
             if st[0]:
@@ -640,6 +649,8 @@ class Remote:
             self.replies.clear()
             self._send("U", name83.encode("ascii") + b"\0")
             _, st = self._reply("u", 20)
+            if st[0] == 4:
+                raise RemoteInDos(IN_DOS)
             if st[0]:
                 raise RuntimeError(f"{name83} no existe en el MSX")
             size = int.from_bytes(st[1:5], "little")
@@ -680,6 +691,13 @@ def remote_deliver(state, stop):
         except RemoteExists:
             result = "exist"
         except RemoteCancelled:
+            continue
+        except RemoteInDos:  # it waits in the queue until the MSX is back in BASIC
+            with state.lock:
+                if item in state.queue:
+                    item.status = "queued"
+                    state.touch()
+            stop.wait(5)
             continue
         except Exception as e:  # network or disk: the file goes back to the queue
             state.log("remoto:", e)
@@ -961,9 +979,13 @@ def cmd_remote(args):
         if not args.raw:
             text = text.encode("latin-1", "backslashreplace").decode("unicode_escape")
         text = text.replace("\r\n", "\r").replace("\n", "\r")
-        res = call({"cmd": "remote", "op": "type", "text": text, "wait": args.wait})
-        if not res["typed"]:
-            sys.exit("msxdrop: el MSX no ha tecleado todo todavía (¿está ejecutando algo?)")
+        pieces = list(text) if args.slow else [text]
+        for piece in pieces:
+            res = call({"cmd": "remote", "op": "type", "text": piece, "wait": args.wait})
+            if not res["typed"]:
+                sys.exit("msxdrop: el MSX no ha tecleado todo todavía (¿está ejecutando algo?)")
+            if args.slow:
+                time.sleep(args.slow * (6 if piece == "\r" else 1))
     elif args.op == "info":
         print(json.dumps(call({"cmd": "remote", "op": "info"})["remote"]))
     elif args.op == "put":
@@ -1108,6 +1130,8 @@ def main():
     s.add_argument("text", nargs="*", help="para type: texto; \\n o \\r = Enter")
     s.add_argument("--raw", action="store_true", help="type: no interpretar \\n, \\t...")
     s.add_argument("--wait", type=float, default=30.0, help="type: segundos máximos de espera")
+    s.add_argument("--slow", type=float, default=0, metavar="SEG",
+                   help="type: una tecla cada SEG segundos, como una persona (para enseñarlo)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_remote)
 
