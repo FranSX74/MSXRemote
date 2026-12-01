@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>MSXRemote</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%235455ED'/%3E%3Crect x='4' y='4' width='4' height='8' fill='%23C95BBA'/%3E%3C/svg%3E">
+<style>
+:root {
+  /* TMS9918 colours that carry the identity */
+  --msx-blue: #5455ED;      /* colour 4: the BASIC screen */
+  --msx-white: #FFFFFF;     /* colour 15 */
+  --msx-magenta: #C95BBA;   /* colour 13: the MSXR cursor */
+
+  --bg: #F3F4F9;
+  --surface: #FFFFFF;
+  --surface-2: #ECEEF6;
+  --text: #15172B;
+  --muted: #565B78;
+  --border: #D9DCEA;
+  --accent: #3C3FD0;        /* MSX blue, deepened for 4.5:1 on white */
+  --accent-hover: #2F32B4;
+  --on-accent: #FFFFFF;
+  --accent-soft: #E6E7FB;
+  --ok: #217A4B;
+  --warn: #9A5B00;
+  --err: #B42318;
+  --err-soft: #FCE9E7;
+  --focus: #3C3FD0;
+
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, Cantarell, "Noto Sans", sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  --r: 8px;
+  --ease: cubic-bezier(.16, 1, .3, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0F1020;
+    --surface: #171931;
+    --surface-2: #1F2240;
+    --text: #E9EAF5;
+    --muted: #A2A6C4;
+    --border: #2C3054;
+    --accent: #8587FA;
+    --accent-hover: #A0A2FF;
+    --on-accent: #0F1020;
+    --accent-soft: #252862;
+    --ok: #5BD08E;
+    --warn: #F2B35B;
+    --err: #FF8A80;
+    --err-soft: #3A1C24;
+    --focus: #A0A2FF;
+  }
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+::selection { background: var(--msx-magenta); color: var(--msx-white); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+button, input, textarea { font: inherit; color: inherit; }
+a { color: var(--accent); text-underline-offset: 3px; }
+* { scrollbar-color: var(--border) transparent; }
+
+/* ---------- header ---------- */
+header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 24px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.brand { display: flex; align-items: center; gap: 10px; margin-right: auto; }
+.brand svg { height: 22px; width: auto; color: var(--accent); }
+.brand h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+.links { display: flex; gap: 8px; flex-wrap: wrap; }
+.link {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 4px 12px 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.link b { color: var(--text); font-weight: 600; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border); flex: none; }
+.link.on .dot { background: var(--ok); }
+.link.off .dot { background: var(--muted); opacity: .5; }
+.link.down .dot { background: var(--err); }
+
+.banner {
+  margin: 16px 24px 0;
+  padding: 12px 16px;
+  border-radius: var(--r);
+  background: var(--err-soft);
+  color: var(--err);
+  border: 1px solid color-mix(in srgb, var(--err) 35%, transparent);
+}
+.banner code { font-family: var(--mono); }
+
+/* ---------- layout ---------- */
+main {
+  display: grid;
+  grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr);
+  gap: 24px;
+  padding: 24px;
+  max-width: 1440px;
+  margin: 0 auto;
+  align-items: start;
+}
+.col { display: grid; gap: 24px; min-width: 0; }
+@media (max-width: 960px) {
+  main { grid-template-columns: 1fr; padding: 16px; gap: 16px; }
+  .col { gap: 16px; }
+  header { padding: 12px 16px; flex-wrap: wrap; }
+}
+
+section.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  padding: 20px;
+  min-width: 0;
+}
+.panel-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px; }
+.panel-head h2 { margin: 0; font-size: 16px; font-weight: 650; margin-right: auto; }
+.lede { margin: 0 0 16px; color: var(--muted); font-size: 14px; }
+.lede code, .hint code { font-family: var(--mono); font-size: 13px; color: var(--text); }
+h3 {
+  margin: 20px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* ---------- buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 550;
+  transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease);
+}
+.btn:hover { background: var(--surface-2); }
+.btn:active { transform: translateY(1px); }
+.btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn svg, .icon-btn svg { width: 16px; height: 16px; flex: none; }
+.icon-btn {
+  display: inline-grid; place-items: center;
+  width: 32px; height: 32px;
+  border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted);
+  cursor: pointer;
+  transition: background-color .15s var(--ease), color .15s var(--ease);
+}
+.icon-btn:hover { background: var(--surface-2); color: var(--text); }
+.text-btn {
+  border: 0; background: none; padding: 2px 0;
+  color: var(--accent); cursor: pointer; font-size: 13px; font-weight: 550;
+}
+.text-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); cursor: pointer; }
+.check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+
+/* ---------- drop zone ---------- */
+.drop {
+  display: grid; place-items: center; gap: 6px;
+  padding: 28px 16px;
+  border: 1.5px dashed var(--border);
+  border-radius: var(--r);
+  background: var(--bg);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color .15s var(--ease), background-color .15s var(--ease);
+}
+.drop svg { width: 28px; height: 28px; color: var(--accent); }
+.drop strong { font-weight: 600; }
+.drop span { color: var(--muted); font-size: 13px; }
+.drop:hover, .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.drop.disabled { opacity: .55; pointer-events: none; }
+
+/* ---------- lists ---------- */
+ul.list { list-style: none; margin: 0; padding: 0; }
+ul.list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+ul.list li:first-child { border-top: 0; }
+.name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meta { grid-column: 1; color: var(--muted); font-size: 13px; }
+.meta .ok { color: var(--ok); }
+.meta .err { color: var(--err); }
+.meta .warn { color: var(--warn); }
+.acts { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 2px; }
+.bar {
+  grid-column: 1 / -1;
+  height: 4px; border-radius: 2px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.bar i {
+  display: block; height: 100%; width: 0;
+  background: var(--accent);
+  transition: width .25s var(--ease);
+}
+.empty { color: var(--muted); font-size: 14px; margin: 0; }
+
+.path {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 13px;
+  min-width: 0;
+}
+.path span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; flex: 1; }
+.path input {
+  flex: 1; min-width: 0; border: 0; background: transparent; font-family: var(--mono); font-size: 13px; padding: 0;
+}
+.path input:focus { outline: none; }
+
+.note { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
+.note:empty { margin: 0; }
+.note.err { color: var(--err); }
+.note.ok { color: var(--ok); }
+
+/* ---------- the MSX screen ---------- */
+.screen-wrap { position: relative; }
+.screen {
+  --cols: 80;
+  margin: 0;
+  padding: 3.2% 3.6%;
+  background: var(--msx-blue);
+  color: var(--msx-white);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: calc((100cqw - 7.2cqw) / var(--cols) / 0.6);
+  line-height: 1.25;
+  white-space: pre;
+  overflow: hidden;
+  cursor: text;
+  min-height: 12em;
+  outline: 3px solid transparent;
+  outline-offset: 3px;
+  transition: outline-color .15s var(--ease);
+}
+.screen-box { container-type: inline-size; position: relative; }
+/* Invisible field that takes the typing: it gets dead keys, IME and phone keyboards */
+.kbd {
+  position: absolute; left: 0; top: 0; width: 1px; height: 1px; min-height: 0;
+  padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden;
+}
+.screen.typing { outline-color: var(--msx-magenta); }
+.screen .cur { background: var(--msx-magenta); color: var(--msx-white); }
+.screen.idle { opacity: .92; }
+.screen-state {
+  display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 13px; color: var(--muted);
+}
+.screen-state .live:empty::before { display: none; }
+.screen-state .live::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--msx-magenta); margin-right: 6px; vertical-align: 1px;
+}
+.screen-state.busy .live::before { background: var(--warn); }
+
+textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.45;
+  resize: vertical;
+}
+textarea:focus, input[type=text]:focus { outline: 2px solid var(--focus); outline-offset: 0; border-color: transparent; }
+input[type=text] {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  font-family: var(--mono);
+  font-size: 13px;
+  text-transform: uppercase;
+  width: 14ch;
+}
+.tools { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 4px; }
+@media (max-width: 640px) { .tools { grid-template-columns: 1fr; } }
+.tools h3 { margin-top: 16px; }
+.sub-head { justify-content: space-between; margin: 20px 0 8px; }
+.sub-head h3 { margin: 0; }
+.hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+[hidden] { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m6 10 6-6 6 6"/><path d="M4 20h16"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m6 10 6 6 6-6"/><path d="M4 20h16"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></symbol>
+    <symbol id="i-keys" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+  </defs>
+</svg>
+
+<header>
+  <div class="brand">
+    <svg viewBox="30 24 455 162" role="img" aria-label="MSX"><defs><mask id="m"><rect x="-50" y="-50" width="700" height="400" fill="#fff"/>
+<path d="M278.0,52 H306.0 V118 H334.0 L292,160 L250.0,118 H278.0 Z" fill="#000" stroke="#000" stroke-width="18" stroke-linejoin="round"/></mask></defs>
+<g fill="currentColor" ><path d="m 33.587572,181.94796 38.890873,-153.088616 36.062445,0 18.73833,66.82159 19.44544,-66.82159 33.94112,0 31.81981,112.783536 77.6353,-0.14645 c 8.14964,-0.0794 8.64953,-16.93207 -0.60356,-16.92767 l -45.21194,-0.60355 C 224.89048,124.15304 204.41758,103.14886 205.41452,75.174838 205.62167,49.515734 227.99624,29.30949 256.6191,29.31645 l 115.31907,-0.103553 29.34493,39.951533 28.63782,-40.305086 47.72971,0.353553 -52.3259,73.539103 56.56854,79.73886 -47.47971,-0.14645 -32.92335,-45.75484 -31.31981,45.75484 -48.43681,-0.0429 55.15432,-78.84241 -24.04163,-35.001787 -100.24495,0.146447 c -10.94025,0.100271 -10.5391,17.311276 0.0858,16.98833 l 42.23707,0.646446 c 17.85089,0.115598 42.99112,18.665604 42.36574,47.626154 0.27297,33.66878 -30.05167,49.04998 -44.65128,48.22971 L 182.08,182.24086 163.69522,113.3586 l -18.38478,68.73581 -34.89823,0 -19.195435,-68.38225 -16.86701,68.4858 -40.762193,-0.25 z" fill="currentColor" mask="url(#m)"/></g>
+<path d="M278.0,52 H306.0 V118 H334.0 L292,160 L250.0,118 H278.0 Z" fill="currentColor"/></svg>
+    <h1>MSXRemote</h1>
+  </div>
+  <div class="links">
+    <span class="link off" id="link-drop"><span class="dot"></span><span></span></span>
+    <span class="link off" id="link-r"><span class="dot"></span><span></span></span>
+  </div>
+</header>
+
+<div class="banner" id="down" hidden></div>
+
+<main>
+  <div class="col">
+    <section class="panel" aria-labelledby="h-to">
+      <div class="panel-head"><h2 id="h-to" data-t="toTitle"></h2></div>
+      <p class="lede" data-t="toLede" data-html></p>
+
+      <label class="drop" id="drop" tabindex="0">
+        <svg><use href="#i-up"/></svg>
+        <strong data-t="dropMain"></strong>
+        <span data-t="dropSub"></span>
+        <input type="file" id="file-in" multiple hidden>
+      </label>
+      <div class="row" style="margin-top:12px">
+        <label class="check"><input type="checkbox" id="over"><span data-t="overwrite"></span></label>
+      </div>
+      <p class="note" id="to-note" role="status"></p>
+
+      <div id="queue-box" hidden>
+        <h3 data-t="queue"></h3>
+        <ul class="list" id="queue"></ul>
+      </div>
+      <div id="hist-box" hidden>
+        <div class="row sub-head">
+          <h3 data-t="recent"></h3>
+          <button class="text-btn" id="clear" data-t="clear"></button>
+        </div>
+        <ul class="list" id="hist"></ul>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="h-from">
+      <div class="panel-head"><h2 id="h-from" data-t="fromTitle"></h2></div>
+      <p class="lede" data-t="fromLede" data-html></p>
+      <div class="row" style="flex-wrap:nowrap">
+        <div class="path" id="inbox" style="flex:1">
+          <span id="inbox-txt"></span>
+          <input id="inbox-in" type="text" hidden spellcheck="false" autocomplete="off" style="text-transform:none;width:auto">
+        </div>
+        <button class="icon-btn" id="inbox-edit" data-tip="inboxEdit"><svg><use href="#i-edit"/></svg></button>
+        <button class="icon-btn" id="inbox-pick" data-tip="inboxPick"><svg><use href="#i-folder"/></svg></button>
+      </div>
+      <div class="row" style="margin:8px 0 12px">
+        <button class="text-btn" id="inbox-open" data-t="inboxOpen"></button>
+      </div>
+      <p class="note" id="from-note" role="status"></p>
+      <ul class="list" id="incoming"></ul>
+      <p class="empty" id="incoming-empty" data-t="fromEmpty"></p>
+    </section>
+  </div>
+
+  <div class="col">
+    <section class="panel" aria-labelledby="h-r">
+      <div class="panel-head"><h2 id="h-r" data-t="rTitle"></h2></div>
+      <p class="lede" id="r-lede"></p>
+
+      <div class="screen-box">
+        <pre class="screen" id="screen" aria-live="off"></pre>
+        <textarea class="kbd" id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label=""></textarea>
+      </div>
+      <div class="screen-state" id="screen-state">
+        <span class="live" id="screen-live"></span>
+        <span id="screen-help"></span>
+      </div>
+
+      <div class="tools" id="r-tools">
+        <div>
+          <h3 data-t="pasteTitle"></h3>
+          <textarea id="paste" spellcheck="false"></textarea>
+          <div class="row" style="margin-top:8px">
+            <button class="btn primary" id="paste-go"><svg><use href="#i-keys"/></svg><span data-t="pasteGo"></span></button>
+          </div>
+          <p class="note" id="paste-note" role="status"></p>
+        </div>
+        <div>
+          <h3 data-t="getTitle"></h3>
+          <div class="row">
+            <input type="text" id="get-name" placeholder="PROG.BAS" maxlength="12" spellcheck="false" autocomplete="off">
+            <button class="btn" id="get-go"><svg><use href="#i-down"/></svg><span data-t="getGo"></span></button>
+          </div>
+          <h3 data-t="putTitle"></h3>
+          <div class="row">
+            <button class="btn" id="put-go"><svg><use href="#i-up"/></svg><span data-t="putGo"></span></button>
+            <label class="check"><input type="checkbox" id="put-over"><span data-t="overwriteShort"></span></label>
+            <input type="file" id="put-in" hidden>
+          </div>
+          <p class="hint" data-t="fileHint"></p>
+          <p class="note" id="file-note" role="status"></p>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const T = {
+  es: {
+    dropOn: "MSXDROP", dropWait: "esperando", dropConn: "conectado ({0})",
+    rOn: "MSXR", rOff: "no cargado", rConn: "conectado ({0})",
+    down: "El servicio no responde. Arráncalo con <code>msxdrop on</code> o <code>msxdrop ui</code>.",
+    toTitle: "Al MSX", toLede: "En el MSX, ejecuta <code>MSXDROP</code> en DOS, o carga MSXR en BASIC. Los archivos se guardan en su directorio actual.",
+    dropMain: "Suelta aquí los archivos", dropSub: "o haz clic para elegirlos",
+    overwrite: "Sobrescribir si ya existe en el MSX", overwriteShort: "Sobrescribir",
+    queue: "En cola", recent: "Recientes", clear: "Vaciar",
+    uploading: "Preparando {0}…", added: "{0} en cola", tooBig: "{0} es demasiado grande (máximo 32 MB)",
+    "st.queued": "en cola", "st.sending": "enviando", "st.ok": "enviado", "st.err": "falló",
+    "st.exist": "ya estaba en el MSX", "st.cancelled": "cancelado",
+    "in.ok": "recibido", "in.err": "falló", "in.cancelled": "cancelado en el MSX",
+    retries: "{0} reintentos", cancel: "Cancelar", resend: "Reenviar", resendOver: "Reenviar y sobrescribir",
+    fromTitle: "Del MSX", fromLede: "En el MSX: <code>MSXSEND ARCHIVO</code> (admite comodines). Nada se sobrescribe: si el nombre existe, llega como <code>NOMBRE(1).EXT</code>.",
+    inboxEdit: "Escribir otra carpeta", inboxPick: "Elegir otra carpeta", inboxOpen: "Abrir la carpeta",
+    inboxSaved: "Carpeta cambiada", fromEmpty: "Aún no ha llegado nada.", download: "Descargar",
+    rTitle: "MSX en BASIC",
+    rLedeOn: "MSXR está activo en {0}. Haz clic en la pantalla y escribe: las teclas van al MSX.",
+    rLedeOff: "MSXR no está cargado. En el MSX, en BASIC: <code>BLOAD\"MSXR.BIN\",R</code>",
+    screenOff: "MSX BASIC\n\nOk\nBLOAD\"MSXR.BIN\",R\n",
+    every: "pantalla cada {0} s", typing: "tecleando", busy: "el MSX está ocupado",
+    help: "Ctrl+STOP no se puede enviar: púlsalo en el MSX",
+    pasteTitle: "Teclear un texto", pasteGo: "Teclear en el MSX", pasting: "Tecleando…",
+    pasted: "{0} teclas", pasteEmpty: "Escribe o pega algo primero",
+    longLines: "Aviso: líneas de más de 255 caracteres; BASIC las corta",
+    getTitle: "Pedir un archivo al MSX", getGo: "Pedir", putTitle: "Dejar un archivo en el MSX", putGo: "Elegir archivo",
+    fileHint: "Con el MSX en BASIC. En MSX-DOS los archivos no pasan.",
+    got: "{0}: {1}", put: "{0} guardado en el MSX", noName: "Escribe el nombre del archivo",
+  },
+  en: {
+    dropOn: "MSXDROP", dropWait: "waiting", dropConn: "connected ({0})",
+    rOn: "MSXR", rOff: "not loaded", rConn: "connected ({0})",
+    down: "The service does not answer. Start it with <code>msxdrop on</code> or <code>msxdrop ui</code>.",
+    toTitle: "To the MSX", toLede: "On the MSX, run <code>MSXDROP</code> in DOS, or load MSXR in BASIC. Files go to its current directory.",
+    dropMain: "Drop files here", dropSub: "or click to choose them",
+    overwrite: "Overwrite if it already exists on the MSX", overwriteShort: "Overwrite",
+    queue: "Queued", recent: "Recent", clear: "Clear",
+    uploading: "Preparing {0}…", added: "{0} queued", tooBig: "{0} is too large (32 MB at most)",
+    "st.queued": "queued", "st.sending": "sending", "st.ok": "sent", "st.err": "failed",
+    "st.exist": "already on the MSX", "st.cancelled": "cancelled",
+    "in.ok": "received", "in.err": "failed", "in.cancelled": "cancelled on the MSX",
+    retries: "{0} retries", cancel: "Cancel", resend: "Send again", resendOver: "Send again and overwrite",
+    fromTitle: "From the MSX", fromLede: "On the MSX: <code>MSXSEND FILE</code> (wildcards work). Nothing is overwritten: a taken name arrives as <code>NAME(1).EXT</code>.",
+    inboxEdit: "Type another folder", inboxPick: "Choose another folder", inboxOpen: "Open the folder",
+    inboxSaved: "Folder changed", fromEmpty: "Nothing has arrived yet.", download: "Download",
+    rTitle: "MSX in BASIC",
+    rLedeOn: "MSXR is active on {0}. Click the screen and type: the keys go to the MSX.",
+    rLedeOff: "MSXR is not loaded. On the MSX, in BASIC: <code>BLOAD\"MSXR.BIN\",R</code>",
+    screenOff: "MSX BASIC\n\nOk\nBLOAD\"MSXR.BIN\",R\n",
+    every: "screen every {0} s", typing: "typing", busy: "the MSX is busy",
+    help: "Ctrl+STOP cannot be sent: press it on the MSX",
+    pasteTitle: "Type a text", pasteGo: "Type on the MSX", pasting: "Typing…",
+    pasted: "{0} keys", pasteEmpty: "Type or paste something first",
+    longLines: "Warning: lines longer than 255 characters; BASIC cuts them",
+    getTitle: "Get a file from the MSX", getGo: "Get", putTitle: "Put a file on the MSX", putGo: "Choose file",
+    fileHint: "With the MSX in BASIC. Files do not pass in MSX-DOS.",
+    got: "{0}: {1}", put: "{0} saved on the MSX", noName: "Type the file name",
+  },
+};
+const LANG = (navigator.language || "en").toLowerCase().startsWith("es") ? "es" : "en";
+document.documentElement.lang = LANG;
+const t = (k, ...a) => (T[LANG][k] ?? k).replace(/\{(\d)\}/g, (_, i) => a[i]);
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = new Intl.NumberFormat(LANG, { maximumFractionDigits: 1 });
+const human = (n) => n < 1024 ? `${fmt.format(n)} B` : n < 1048576 ? `${fmt.format(n / 1024)} KB` : `${fmt.format(n / 1048576)} MB`;
+
+for (const el of document.querySelectorAll("[data-t]")) {
+  if (el.hasAttribute("data-html")) el.innerHTML = t(el.dataset.t); else el.textContent = t(el.dataset.t);
+}
+for (const el of document.querySelectorAll("[data-tip]")) {
+  el.title = t(el.dataset.tip);
+  el.setAttribute("aria-label", t(el.dataset.tip));
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch("/api/" + path, { ...opts, headers: { "X-MSXRemote": "1", ...(opts.headers || {}) } });
+  const type = r.headers.get("Content-Type") || "";
+  if (type.startsWith("application/json")) {
+    const j = await r.json();
+    if (!r.ok || j.ok === false) throw new Error(j.error || r.statusText);
+    return j;
+  }
+  if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+  return r;
+}
+function note(id, text, kind = "") {
+  const el = $(id);
+  el.textContent = text || "";
+  el.className = "note" + (kind ? " " + kind : "");
+}
+function saveBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+function icon(id) { return `<svg aria-hidden="true"><use href="#${id}"/></svg>`; }
+
+/* keyed list: keeps rows (and their progress transitions) between refreshes */
+function renderList(ul, items, key, html) {
+  const old = new Map([...ul.children].map((li) => [li.dataset.key, li]));
+  let prev = null;
+  for (const it of items) {
+    const k = String(key(it));
+    let li = old.get(k);
+    const markup = html(it);
+    if (!li) { li = document.createElement("li"); li.dataset.key = k; }
+    if (li._m !== markup.rows) { li.innerHTML = markup.rows; li._m = markup.rows; }
+    const bar = li.querySelector(".bar i");
+    if (bar) bar.style.width = markup.pct + "%";
+    old.delete(k);
+    if (prev ? prev.nextSibling !== li : ul.firstChild !== li) ul.insertBefore(li, prev ? prev.nextSibling : ul.firstChild);
+    prev = li;
+  }
+  for (const li of old.values()) li.remove();
+}
+
+/* ---------------- status ---------------- */
+let S = null;
+let remoteOn = false;
+
+function setLink(el, cls, label, state) {
+  el.className = "link " + cls;
+  el.lastElementChild.innerHTML = `<b>${esc(label)}</b> ${esc(state)}`;
+}
+
+function render(st) {
+  S = st;
+  $("down").hidden = true;
+  const m = st.msx || {}, r = st.remote || {};
+  setLink($("link-drop"), m.connected ? "on" : "off", t("dropOn"), m.connected ? t("dropConn", m.ip) : t("dropWait"));
+  setLink($("link-r"), r.connected ? "on" : "off", t("rOn"), r.connected ? t("rConn", r.ip) : t("rOff"));
+
+  // to the MSX
+  const queue = st.queue || [];
+  $("queue-box").hidden = queue.length === 0;
+  renderList($("queue"), queue, (i) => i.id, (i) => {
+    const pct = i.size ? Math.floor(100 * i.done / i.size) : 0;
+    const extra = i.retries ? ` · <span class="warn">${esc(t("retries", i.retries))}</span>` : "";
+    return {
+      pct,
+      rows: `<span class="name">${esc(i.name)}</span>
+        <span class="meta">${human(i.size)} · ${esc(t("st." + i.status))}${extra}</span>
+        <span class="acts"><button class="icon-btn" data-cancel="${i.id}" title="${esc(t("cancel"))}" aria-label="${esc(t("cancel"))}">${icon("i-x")}</button></span>
+        <span class="bar"><i></i></span>`,
+    };
+  });
+  const hist = (st.history || []).slice(0, 8);
+  $("hist-box").hidden = hist.length === 0;
+  renderList($("hist"), hist, (i) => i.id, (i) => {
+    const cls = i.status === "ok" ? "ok" : i.status === "cancelled" ? "" : "err";
+    const over = i.status === "exist";
+    const tip = over ? t("resendOver") : t("resend");
+    const btn = i.status === "ok" ? "" :
+      `<button class="icon-btn" data-resend="${i.id}" data-over="${over ? 1 : 0}" title="${esc(tip)}" aria-label="${esc(tip)}">${icon("i-redo")}</button>`;
+    return { pct: 0, rows: `<span class="name">${esc(i.name)}</span>
+      <span class="meta">${human(i.size)} · <span class="${cls}">${esc(t("st." + i.status))}</span></span>
+      <span class="acts">${btn}</span>` };
+  });
+
+  // from the MSX
+  if (!$("inbox-in").matches(":focus")) $("inbox-txt").textContent = "\u200E" + (st.inbox || "") + "\u200E";
+  const inc = (st.incoming || []).slice(0, 10);
+  $("incoming-empty").hidden = inc.length > 0;
+  renderList($("incoming"), inc, (u) => u.id + ":" + u.started, (u) => {
+    const pct = u.size ? Math.floor(100 * u.done / u.size) : 100;
+    const rx = u.status === "receiving";
+    const cls = u.status === "ok" ? "ok" : u.status === "receiving" ? "" : "err";
+    const meta = rx ? `${human(u.done)} / ${human(u.size)}` : `${human(u.size)} · <span class="${cls}">${esc(t("in." + u.status))}</span>`;
+    const dl = u.status === "ok" ? `<button class="icon-btn" data-dl="${u.id}" data-name="${esc(u.name)}" title="${esc(t("download"))}" aria-label="${esc(t("download"))}">${icon("i-down")}</button>` : "";
+    return { pct, rows: `<span class="name">${esc(u.name)}</span><span class="meta">${meta}</span>
+      <span class="acts">${dl}</span>${rx ? '<span class="bar"><i></i></span>' : ""}` };
+  });
+
+  // MSXR
+  const was = remoteOn;
+  remoteOn = !!r.connected;
+  $("r-lede").innerHTML = remoteOn ? esc(t("rLedeOn", r.ip)) : t("rLedeOff");
+  for (const b of $("r-tools").querySelectorAll("button, textarea, input")) b.disabled = !remoteOn;
+  $("kbd").disabled = !remoteOn;
+  if (!remoteOn) showOffScreen();
+  if (remoteOn && !was) { lastScreen = ""; kickScreen(); }
+}
+
+async function poll() {
+  try {
+    render(await api("status").then((r) => r));
+  } catch (e) {
+    $("down").innerHTML = t("down");
+    $("down").hidden = false;
+    setLink($("link-drop"), "down", t("dropOn"), "—");
+    setLink($("link-r"), "down", t("rOn"), "—");
+    remoteOn = false;
+    showOffScreen();
+  }
+  setTimeout(poll, document.hidden ? 4000 : 1000);
+}
+
+/* ---------------- to the MSX ---------------- */
+function upload(file) {
+  return new Promise((resolve) => {
+    if (file.size > 32 * 1024 * 1024) { note("to-note", t("tooBig", file.name), "err"); return resolve(); }
+    note("to-note", t("uploading", file.name));
+    const x = new XMLHttpRequest();
+    x.open("POST", `/api/send?name=${encodeURIComponent(file.name)}&overwrite=${$("over").checked ? 1 : 0}`);
+    x.setRequestHeader("X-MSXRemote", "1");
+    x.onload = () => {
+      try {
+        const j = JSON.parse(x.responseText);
+        if (j.ok === false) throw new Error(j.error);
+        note("to-note", t("added", j.added.map((a) => a.name).join(", ")), "ok");
+      } catch (e) { note("to-note", e.message || x.statusText, "err"); }
+      resolve();
+    };
+    x.onerror = () => { note("to-note", t("down").replace(/<[^>]+>/g, ""), "err"); resolve(); };
+    x.send(file);
+  });
+}
+async function uploadAll(files) { for (const f of files) await upload(f); }
+const drop = $("drop");
+drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file-in").click(); } });
+$("file-in").addEventListener("change", (e) => { uploadAll([...e.target.files]); e.target.value = ""; });
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => { if (e.dataTransfer?.types.includes("Files")) { dragDepth++; drop.classList.add("over"); } });
+window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; drop.classList.remove("over"); } });
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault(); dragDepth = 0; drop.classList.remove("over");
+  if (e.dataTransfer?.files.length) uploadAll([...e.dataTransfer.files]);
+});
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  try {
+    if (b.dataset.cancel) await api("cancel?id=" + b.dataset.cancel, { method: "POST" });
+    else if (b.dataset.resend) await api(`resend?id=${b.dataset.resend}&overwrite=${b.dataset.over}`, { method: "POST" });
+    else if (b.dataset.dl) {
+      const r = await api("incoming?id=" + b.dataset.dl);
+      saveBlob(await r.blob(), b.dataset.name);
+    } else return;
+  } catch (err) { note(b.dataset.dl ? "from-note" : "to-note", err.message, "err"); }
+});
+$("clear").addEventListener("click", () => api("clear", { method: "POST" }).catch(() => {}));
+
+/* ---------------- from the MSX ---------------- */
+const inboxIn = $("inbox-in");
+$("inbox-edit").addEventListener("click", () => {
+  inboxIn.value = S?.inbox || "";
+  $("inbox-txt").hidden = true; inboxIn.hidden = false; inboxIn.focus(); inboxIn.select();
+});
+async function inboxSet(body) {
+  try {
+    const j = await api("inbox", { method: "POST", body: JSON.stringify(body) });
+    $("inbox-txt").textContent = "\u200E" + j.inbox + "\u200E";
+    if (body.dir || body.pick) note("from-note", t("inboxSaved"), "ok");
+  } catch (e) { note("from-note", e.message, "err"); }
+}
+function inboxDone(save) {
+  if (inboxIn.hidden) return;
+  const v = inboxIn.value.trim();
+  inboxIn.hidden = true; $("inbox-txt").hidden = false;
+  if (save && v && v !== S?.inbox) inboxSet({ dir: v });
+}
+inboxIn.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") inboxDone(true);
+  if (e.key === "Escape") inboxDone(false);
+});
+inboxIn.addEventListener("blur", () => inboxDone(true));
+$("inbox-pick").addEventListener("click", () => inboxSet({ pick: true }));
+$("inbox-open").addEventListener("click", () => inboxSet({ open: true }));
+
+/* ---------------- MSXR: the screen ---------------- */
+const screen = $("screen");
+let lastScreen = "", lastKey = 0, inFlight = false, timer = null, busy = false;
+const FAST = 0.5, FAST_FOR = 3000, IDLE = 2;
+
+function showOffScreen() {
+  screen.style.setProperty("--cols", 80);
+  screen.classList.add("idle");
+  const rows = t("screenOff").split("\n");
+  screen.innerHTML = esc(t("screenOff")) + '<span class="cur"> </span>' + "\n".repeat(Math.max(0, 23 - rows.length));
+  $("screen-live").textContent = "";
+  $("screen-help").textContent = "";
+  lastScreen = "";
+}
+function drawScreen(sc) {
+  const cols = Math.max(32, sc.width || 40);
+  screen.style.setProperty("--cols", cols);
+  const lines = (sc.lines || []).slice(0, sc.rows || 24);
+  while (lines.length < (sc.rows || 24)) lines.push("");
+  const text = lines.map((l) => l.slice(0, cols).padEnd(cols)).join("\n");
+  if (text === lastScreen) return;
+  lastScreen = text;
+  // MSXR draws its cursor as character 255 (shown as a full block)
+  screen.innerHTML = esc(text).replace(/█/g, '<span class="cur"> </span>');
+  screen.classList.remove("idle");
+}
+function every() { return Date.now() - lastKey < FAST_FOR ? FAST : IDLE; }
+function kickScreen() { clearTimeout(timer); timer = setTimeout(fetchScreen, 0); }
+async function fetchScreen() {
+  timer = null;
+  if (!remoteOn || document.hidden) { timer = setTimeout(fetchScreen, 1000); return; }
+  if (inFlight) return;
+  inFlight = true;
+  try {
+    const j = await api("remote/screen");
+    busy = false;
+    drawScreen(j.screen);
+  } catch (e) { busy = true; }
+  inFlight = false;
+  const state = $("screen-state");
+  state.classList.toggle("busy", busy);
+  $("screen-live").textContent = busy ? t("busy") : t("every", fmt.format(every()));
+  $("screen-help").textContent = t("help");
+  if (!timer) timer = setTimeout(fetchScreen, every() * 1000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) kickScreen(); });
+
+/* ---------------- MSXR: keys ---------------- */
+// Browser keys to MSX key codes (the service maps letters with accents)
+const KEYMAP = {
+  Enter: "\r", Backspace: "\b", Tab: "\t", Escape: "\x1b",
+  ArrowUp: "\x1e", ArrowDown: "\x1f", ArrowRight: "\x1c", ArrowLeft: "\x1d",
+  Home: "\x0b", Insert: "\x12", Delete: "\x7f",
+  F1: "color ", F2: "auto ", F3: "goto ", F4: "list \r", F5: "run\r",
+};
+let pending = "", sending = false;
+async function flushKeys() {
+  if (sending || !pending) return;
+  sending = true;
+  const text = pending; pending = "";
+  try { await api("remote/type?wait=0.3", { method: "POST", body: text }); } catch (e) { /* the screen shows it */ }
+  sending = false;
+  lastKey = Date.now();
+  kickScreen();
+  if (pending) flushKeys();
+}
+function sendKeys(s) {
+  pending += s;
+  lastKey = Date.now();
+  screen.classList.add("typing");
+  setTimeout(flushKeys, 40);
+}
+const kbd = $("kbd");
+kbd.setAttribute("aria-label", t("rTitle"));
+screen.addEventListener("click", () => { if (remoteOn) kbd.focus({ preventScroll: true }); });
+kbd.addEventListener("keydown", (e) => {
+  if (!remoteOn || e.metaKey || e.isComposing) return;
+  let s = null;
+  if (KEYMAP[e.key] !== undefined) s = KEYMAP[e.key];
+  else if (e.ctrlKey && !e.altKey && e.key.length === 1 && /[a-z]/i.test(e.key)) {
+    if (e.key.toLowerCase() === "v") return;  // paste: arrives as input
+    s = String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64);
+  }
+  if (s === null) return;  // text arrives through the input event
+  e.preventDefault();
+  sendKeys(s);
+});
+kbd.addEventListener("input", (e) => {
+  if (e.isComposing) return;
+  const v = kbd.value;
+  kbd.value = "";
+  if (remoteOn && v) sendKeys(v.replace(/\r\n?/g, "\n"));
+});
+kbd.addEventListener("compositionend", () => {
+  const v = kbd.value;
+  kbd.value = "";
+  if (remoteOn && v) sendKeys(v);
+});
+kbd.addEventListener("blur", () => screen.classList.remove("typing"));
+kbd.addEventListener("focus", () => { if (remoteOn) screen.classList.add("typing"); });
+
+/* ---------------- MSXR: paste, get, put ---------------- */
+$("paste-go").addEventListener("click", async () => {
+  const text = $("paste").value.replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+  if (!text) return note("paste-note", t("pasteEmpty"), "err");
+  const long = text.split("\n").some((l) => l.length > 255);
+  const b = $("paste-go");
+  b.disabled = true;
+  b.lastElementChild.textContent = t("pasting");
+  note("paste-note", long ? t("longLines") : "", long ? "err" : "");
+  try {
+    const j = await api("remote/type", { method: "POST", body: text + "\n" });
+    if (!long) note("paste-note", t("pasted", j.keys), "ok");
+  } catch (e) { note("paste-note", e.message, "err"); }
+  b.disabled = !remoteOn;
+  b.lastElementChild.textContent = t("pasteGo");
+  lastKey = Date.now();
+  kickScreen();
+});
+$("get-go").addEventListener("click", async () => {
+  const name = $("get-name").value.trim().toUpperCase();
+  if (!name) return note("file-note", t("noName"), "err");
+  const b = $("get-go");
+  b.disabled = true;
+  try {
+    const r = await api("remote/get?name=" + encodeURIComponent(name));
+    const blob = await r.blob();
+    saveBlob(blob, name);
+    note("file-note", t("got", name, human(blob.size)), "ok");
+  } catch (e) { note("file-note", e.message, "err"); }
+  b.disabled = !remoteOn;
+});
+$("get-name").addEventListener("keydown", (e) => { if (e.key === "Enter") $("get-go").click(); });
+$("put-go").addEventListener("click", () => $("put-in").click());
+$("put-in").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  const b = $("put-go");
+  b.disabled = true;
+  note("file-note", t("uploading", f.name));
+  try {
+    const j = await api(`remote/put?name=${encodeURIComponent(f.name)}&overwrite=${$("put-over").checked ? 1 : 0}`,
+                        { method: "POST", body: f });
+    note("file-note", t("put", j.name), "ok");
+  } catch (err) { note("file-note", err.message, "err"); }
+  b.disabled = !remoteOn;
+});
+
+showOffScreen();
+poll();
+fetchScreen();
+</script>
+</body>
+</html>

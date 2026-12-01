@@ -28,6 +28,25 @@ Para que sea fiable aunque el ESP vaya justo:
 - **No pisa lo que ya tienes sin preguntar.** Si el archivo ya existe, el MSX pregunta `Sobrescribir? (S/N)`. Si nadie responde en 15 segundos, no lo sobrescribe, y el panel ofrece "Reenviar y sobrescribir".
 - **Nombres 8.3 desde el PC.** El PC convierte los nombres a 8.3 (sin acentos, `~1` si hay choque) y los pide por número, nunca por nombre.
 
+## La página web (Windows, macOS y Linux)
+
+El servicio sirve una página en **http://localhost:8090/** que hace lo mismo que el panel de Omarchy:
+- arrastrar archivos para mandarlos al MSX, con la cola, el progreso, cancelar y reenviar;
+- ver lo que llega con MSXSEND, descargarlo, y abrir o cambiar la carpeta;
+- con MSXR: la pantalla del MSX en vivo (haz clic y escribe), teclear un texto o listado, y pedir o dejar un archivo en el disco del MSX.
+
+Sale en español o en inglés según el idioma del navegador, en modo claro u oscuro según el sistema.
+
+Solo responde desde el propio PC. El puerto 8090 está abierto a la red para el MSX, pero desde otro equipo la página y su API devuelven 403.
+
+Sin Omarchy, basta con Python 3:
+
+```sh
+python3 pc/msxdrop ui        # arranca el servicio y abre el navegador (Ctrl+C lo para)
+```
+
+En Windows es `py pc\msxdrop ui`. Las órdenes de terminal que usan el socket de control (`msxdrop send`, `remote …`) funcionan en Linux y macOS; en Windows se usa la página.
+
 ## Instalación en el PC
 
 ```sh
@@ -35,7 +54,7 @@ Para que sea fiable aunque el ESP vaya justo:
 ```
 
 El instalador hace tres cosas:
-- Copia `msxdrop` en `~/.local/bin`.
+- Copia `msxdrop` en `~/.local/bin` y la página web en `~/.local/share/msxdrop/web`.
 - Crea la unidad de usuario `msxdrop.service`.
 - Añade el plugin `msxdrop` a la barra de Omarchy.
 
@@ -52,6 +71,7 @@ En el icono de la barra:
 ```
 msxdrop on | off | toggle          servidor (servicio de usuario de systemd)
 msxdrop status [--json]            estado
+msxdrop ui                         abrir la página web
 msxdrop send [-o] ARCHIVO...       poner en cola (-o: sobrescribir en el MSX)
 msxdrop pick [-o]                  elegir con el selector de archivos
 msxdrop cancel [ID]                cancelar uno o todos

@@ -1,9 +1,10 @@
 #!/bin/bash
-# Install MSXDrop for the current user: CLI + systemd user service + Omarchy bar plugin.
+# Install MSXRemote for the current user: CLI + web page + systemd user service + Omarchy bar plugin.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
 install -Dm755 "$here/pc/msxdrop" ~/.local/bin/msxdrop
+install -Dm644 "$here/pc/web/index.html" ~/.local/share/msxdrop/web/index.html
 
 mkdir -p ~/.config/systemd/user
 cat > ~/.config/systemd/user/msxdrop.service <<UNIT

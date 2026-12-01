@@ -33,7 +33,15 @@ SEEN_TIMEOUT = 20.0
 HISTORY = 20
 AP_CON = "msxdrop-ap"
 
-RUNTIME = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/msxdrop-{os.getuid()}"), "msxdrop")
+def _runtime_base():
+    if os.environ.get("XDG_RUNTIME_DIR"):
+        return os.environ["XDG_RUNTIME_DIR"]
+    import tempfile
+    user = os.environ.get("USER") or os.environ.get("USERNAME") or "user"
+    return os.path.join(tempfile.gettempdir(), f"msxdrop-{user}")
+
+
+RUNTIME = os.path.join(_runtime_base(), "msxdrop")
 STATE_FILE = os.path.join(RUNTIME, "state.json")
 SOCK_FILE = os.path.join(RUNTIME, "control.sock")
 CONFIG_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "msxdrop", "config.json")
@@ -189,6 +197,25 @@ class Upload:
                 "size": self.size, "done": self.received, "status": self.status,
                 "retries": self.retries, "path": self.final, "started": self.started,
                 "finished": self.finished}
+
+
+def pid_alive(pid):
+    if not pid:
+        return False
+    if sys.platform.startswith("win"):  # os.kill(pid, 0) would kill it there
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))  # QUERY_LIMITED
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
 
 
 def load_config():
@@ -442,7 +469,49 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    # -- the web page (only for this PC: port 8090 is open to the LAN for the MSX)
+    def is_local(self):
+        ip = self.client_address[0]
+        if not (ip.startswith("127.") or ip in ("::1", "::ffff:127.0.0.1")):
+            return False
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        return host in ("localhost", "127.0.0.1", "::1")  # no DNS rebinding
+
+    def web(self):
+        path = urlparse(self.path).path
+        if path.startswith("/api/"):
+            if not self.is_local():
+                return self.reply(403, b"solo desde este PC\r\n") or True
+            if self.headers.get("X-MSXRemote") != "1":  # cross-site requests cannot set it
+                return self.reply(403, b"falta X-MSXRemote\r\n") or True
+            try:
+                web_api(self, path[5:])
+            except (RuntimeError, ValueError, OSError) as e:
+                self.reply_json({"ok": False, "error": str(e)}, 400)
+            return True
+        if path in ("/", "/index.html") and self.is_local():
+            page = web_page()
+            if page is None:
+                return self.reply(404, b"falta web/index.html\r\n") or True
+            self.reply(200, page, {"Content-Type": "text/html; charset=utf-8",
+                                   "Cache-Control": "no-store",
+                                   "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                   "script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'"})
+            return True
+        return False
+
+    def reply_json(self, obj, code=200):
+        self.reply(code, json.dumps(obj).encode(), {"Content-Type": "application/json", "Cache-Control": "no-store"})
+
+    def body(self, limit):
+        n = int(self.headers.get("Content-Length", "0"))
+        if n < 0 or n > limit:
+            raise ValueError("demasiado grande")
+        return self.rfile.read(n)
+
     def do_GET(self):
+        if self.web():
+            return
         st = self.state
         url = urlparse(self.path)
         q = parse_qs(url.query)
@@ -468,6 +537,8 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, b"not found\r\n")
 
     def do_POST(self):
+        if self.web():
+            return
         st = self.state
         parts = [p for p in urlparse(self.path).path.split("/") if p]
         st.seen(self.client_address[0])
@@ -650,6 +721,96 @@ class Handler(BaseHTTPRequestHandler):
                 st.finish(item, "err")
                 notify("Fallo al enviar al MSX", f"{item.name} ({result})", critical=True)
         self.reply(200, b"OK\r\n")
+
+
+# ---------------------------------------------------------------- web page API
+
+WEB_FILE = "index.html"
+
+
+def web_page():
+    here = os.path.dirname(os.path.realpath(__file__))
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    for d in (os.path.join(here, "web"), os.path.join(data_home, "msxdrop", "web")):
+        try:
+            with open(os.path.join(d, WEB_FILE), "rb") as f:
+                return f.read()
+        except OSError:
+            continue
+    return None
+
+
+_web_seq = [0]
+
+
+def web_api(h, path):
+    """/api/<path> for the web page. h is the Handler."""
+    st = h.state
+    q = {k: v[0] for k, v in parse_qs(urlparse(h.path).query).items()}
+    get = h.command == "GET"
+    if path == "status" and get:
+        return h.reply_json(st.snapshot())
+    if get and path == "incoming":
+        u = next((x for x in st.incoming if x.id == int(q["id"]) and x.status == "ok"), None)
+        if not u or not os.path.isfile(u.final):
+            return h.reply(404, b"no existe\r\n")
+        with open(u.final, "rb") as f:
+            data = f.read()
+        return h.reply(200, data, {"Content-Type": "application/octet-stream",
+                                   "Content-Disposition": f'attachment; filename="{os.path.basename(u.final)}"'})
+    if get and path == "remote/screen":
+        return h.reply_json({"ok": True, "screen": st.remote.read_screen()})
+    if get and path == "remote/get":
+        name = q.get("name", "").strip().upper()
+        if not name:
+            raise ValueError("falta el nombre")
+        data = st.remote.get_file(name)
+        return h.reply(200, data, {"Content-Type": "application/octet-stream",
+                                   "Content-Disposition": f'attachment; filename="{safe_msx_name(name)}"'})
+    if get:
+        return h.reply(404, b"no existe\r\n")
+
+    # POST
+    if path == "send":
+        data = h.body(MAX_FILE)
+        name = os.path.basename(q.get("name", "").replace("\\", "/")) or "archivo"
+        with st.lock:
+            _web_seq[0] += 1
+            folder = os.path.join(RUNTIME, "web", str(_web_seq[0]))
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, name)
+        with open(dest, "wb") as f:
+            f.write(data)
+        return h.reply_json({"ok": True, "added": st.add([dest], q.get("overwrite") == "1")})
+    if path == "cancel":
+        return h.reply_json({"ok": True, "cancelled": st.cancel(int(q["id"]) if q.get("id") else None)})
+    if path == "resend":
+        return h.reply_json({"ok": True, "added": st.resend(int(q["id"]), q.get("overwrite") == "1")})
+    if path == "clear":
+        st.clear_history()
+        return h.reply_json({"ok": True})
+    if path == "inbox":
+        req = json.loads(h.body(4096) or b"{}")
+        if req.get("pick"):
+            new = pick_folder("Carpeta para lo que llegue del MSX", st.inbox)
+            if new:
+                st.set_inbox(new)
+        elif req.get("open"):
+            open_folder(st.inbox)
+        elif req.get("dir"):
+            st.set_inbox(req["dir"])
+        return h.reply_json({"ok": True, "inbox": st.inbox})
+    if path == "remote/type":
+        text = h.body(256 * 1024).decode("utf-8", "replace")
+        data = to_msx_keys(text)
+        wait = float(q.get("wait", max(30.0, len(data) / 20)))
+        return h.reply_json({"ok": True, "typed": st.remote.type(bytes(data), wait), "keys": len(data)})
+    if path == "remote/put":
+        name = to_83(os.path.basename(q.get("name", "")) or "ARCHIVO", set())
+        data = h.body(MAX_FILE)
+        st.remote.put_file(data, name, q.get("overwrite") == "1")
+        return h.reply_json({"ok": True, "name": name, "size": len(data)})
+    return h.reply(404, b"no existe\r\n")
 
 
 # ---------------------------------------------------------------- announce + control
@@ -1000,6 +1161,9 @@ def ap_down(state):
 
 
 def control_loop(state, stop):
+    if not hasattr(socket, "AF_UNIX"):  # Windows: the web page is the way in
+        state.log("sin socket de control (AF_UNIX): usa la página web")
+        return
     try:
         os.unlink(SOCK_FILE)
     except FileNotFoundError:
@@ -1169,9 +1333,7 @@ def cmd_status(args):
     try:
         with open(STATE_FILE) as f:
             st = json.load(f)
-        try:
-            os.kill(st["pid"], 0)
-        except (OSError, KeyError):
+        if not pid_alive(st.get("pid", 0) or 0):
             st = {"running": False}
     except (FileNotFoundError, json.JSONDecodeError):
         st = {"running": False}
@@ -1524,6 +1686,16 @@ def pick_folder(title, start):
     return out[0] if out else None
 
 
+def open_folder(path):
+    os.makedirs(path, exist_ok=True)
+    if sys.platform.startswith("win"):
+        os.startfile(path)  # noqa: the Windows shell
+        return
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    subprocess.Popen([opener, path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
 def cmd_inbox(args):
     """Show or change the folder for files from MSXSEND."""
     try:
@@ -1547,11 +1719,36 @@ def cmd_inbox(args):
             save_config(cfg)
             current = new
     if args.open:
-        os.makedirs(current, exist_ok=True)
-        subprocess.Popen(["xdg-open", current], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        open_folder(current)
         return
     print(current)
+
+
+def cmd_ui(args):
+    """Open the web page; start the service here if it is not running."""
+    import webbrowser
+    port = load_config()["port"]
+    url = f"http://localhost:{port}/"
+    try:
+        with open(STATE_FILE) as f:
+            st = json.load(f)
+        running = pid_alive(st["pid"])
+        url = f"http://localhost:{st.get('port', port)}/"
+    except (OSError, ValueError, KeyError):
+        running = False
+    if running:
+        webbrowser.open(url)
+        print(url)
+        return
+    print(f"{url}  (Ctrl+C para parar el servicio)")
+    threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+    args.port = None
+    args.no_announce = False
+    args.no_ap = True
+    args.bind = "0.0.0.0"
+    args.fault = 0.0
+    args.verbose = False
+    cmd_serve(args)
 
 
 def cmd_pick(args):
@@ -1649,6 +1846,8 @@ def main():
     s.set_defaults(func=cmd_resend)
 
     sub.add_parser("clear", help="vaciar el historial").set_defaults(func=cmd_clear)
+
+    sub.add_parser("ui", help="abrir la página web (arranca el servicio si no está en marcha)").set_defaults(func=cmd_ui)
 
     s = sub.add_parser("inbox", help="carpeta donde se guarda lo que manda MSXSEND")
     s.add_argument("dir", nargs="?", help="nueva carpeta")
