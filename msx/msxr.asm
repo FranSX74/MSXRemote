@@ -61,6 +61,7 @@ KEYBUF:         equ     0FBF0h
 KEYEND:         equ     0FC18h
 
 ; --- TCP/IP UNAPI
+TCPIP_GET_IPINFO: equ   2
 TCPIP_UDP_OPEN: equ     8
 TCPIP_UDP_CLOSE: equ    9
 TCPIP_UDP_RCV:  equ     12
@@ -75,6 +76,8 @@ TCP_ESTABLISHED: equ    4
 
 ANN_PORT:       equ     8091
 REMOTE_OFFSET:  equ     2               ; remote port = announced HTTP port + 2
+DEF_REMOTE:     equ     8092
+T_DISC:         equ     300             ; announcement wait before the gateway
 
 ; --- Timing, in jiffies
 T_RETRY:        equ     120             ; between connection attempts
@@ -547,7 +550,11 @@ POLL:
         jr      nz,.xfer                ; a key must not cut a file in half
         call    KEY_WAITING
         jr      nz,.done
-.net:   call    NET_STEP
+.net:   ei
+        halt                            ; one network call per interrupt: INL
+                                        ; skips its own work (and the keyboard)
+                                        ; when the interrupt finds it busy
+        call    NET_STEP
         jr      .loop
 .xfer:  ld      hl,(T_XFER)
         ld      de,T_DEAD
@@ -1041,11 +1048,13 @@ NET_STEP:
         jp      z,ST_WAIT
         jp      ST_RUN
 
-;--- 0: listen for the PC's UDP announcement
+;--- 0: listen for the PC's UDP announcement; after T_DISC, try the gateway
 ST_DISCOVER:
         ld      a,(UDPCONN)
         inc     a
         jr      nz,.rcv
+        ld      hl,(JIFFY)
+        ld      (T_START),hl
         ld      hl,ANN_PORT
         ld      b,0
         ld      a,TCPIP_UDP_OPEN
@@ -1061,8 +1070,28 @@ ST_DISCOVER:
         ld      a,TCPIP_UDP_RCV
         call    UNAPI
         or      a
+        jr      z,.got
+        ld      hl,(T_START)
+        ld      de,T_DISC
+        add     hl,de
+        call    PASSED
+        ret     nc
+        ld      b,4                     ; gateway: the PC when it is the access point
+        ld      a,TCPIP_GET_IPINFO
+        call    UNAPI
+        or      a
         ret     nz
-        ; "MSXD!" + port
+        ld      a,l
+        or      h
+        or      e
+        or      d
+        ret     z
+        push    hl
+        push    de
+        xor     a
+        ld      (UDPBUF),a              ; marks "no announcement": default port
+        jr      .ip
+.got:   ; "MSXD!" + port
         push    hl
         push    de
         ld      hl,UDPBUF
@@ -1074,7 +1103,7 @@ ST_DISCOVER:
         inc     hl
         inc     de
         djnz    .cmp
-        pop     de
+.ip:    pop     de
         pop     hl
         ld      a,l
         ld      (SRV_IP),a
@@ -1087,7 +1116,11 @@ ST_DISCOVER:
         ld      hl,(UDPBUF+5)
         ld      de,REMOTE_OFFSET
         add     hl,de
-        ld      (SRV_PORT),hl
+        ld      a,(UDPBUF)
+        cp      'M'
+        jr      z,.port
+        ld      hl,DEF_REMOTE           ; from the gateway path
+.port:  ld      (SRV_PORT),hl
         ld      a,(UDPCONN)
         ld      b,a
         ld      a,TCPIP_UDP_CLOSE

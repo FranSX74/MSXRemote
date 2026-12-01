@@ -503,15 +503,18 @@ class Remote:
 
     def reader(self, conn, stop):
         buf = bytearray()
+        why = "fin"
         try:
             while not stop.is_set() and conn is self.sock:
                 if time.time() - self.seen > REMOTE_DEAD:
+                    why = "sin noticias del MSX"
                     break
                 try:
                     data = conn.recv(4096)
                 except socket.timeout:
                     continue
                 if not data:
+                    why = "el MSX cerró"
                     break
                 buf += data
                 while len(buf) >= 3:
@@ -521,14 +524,14 @@ class Remote:
                     kind, payload = chr(buf[0]), bytes(buf[3:3 + n])
                     del buf[:3 + n]
                     self.frame(kind, payload)
-        except OSError:
-            pass
+        except OSError as e:
+            why = str(e)
         with self.cond:
             if conn is self.sock:
                 self.sock = None
                 self.cond.notify_all()
         conn.close()
-        self.state.log("remoto: desconectado")
+        self.state.log(f"remoto: desconectado ({why})")
         self.state.touch()
 
     def frame(self, kind, payload):
