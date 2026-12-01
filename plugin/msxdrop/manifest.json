@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "msxdrop",
   "name": "MSXDrop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "FranSX74",
   "license": "MIT",
   "description": "Send files from this PC to an MSX over UNAPI TCP/IP (MSXDROP.COM on the MSX).",
