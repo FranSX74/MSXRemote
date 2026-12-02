@@ -252,7 +252,7 @@ Anuncio: datagrama UDP al puerto 8091 con `MSXD!` + puerto (2 bytes, little endi
 
 En openMSX va a unos 13 KB/s con trozos de 8 KB y a unos 8,5 KB/s con 4 KB. En el MSXBook real la velocidad dependerá del ESP.
 
-`test/fakemsx` prueba el servicio en cualquier sistema sin emulador: hace de MSXDROP, MSXSEND y MSXR y usa la CLI (`cd test/fakemsx && go run . ../../pc/dist/msxdrop`). Pasa en Linux, macOS 26 (Apple Silicon) y Windows 11.
+`test/fakemsx` prueba el servicio en cualquier sistema sin emulador: hace de MSXDROP, MSXSEND y MSXR y usa la CLI (`cd test/fakemsx && go run . ../../pc/dist/msxdrop`). Pasa en Linux, macOS 26 (Apple Silicon) y Windows 11. Los scripts de openMSX de abajo también pasan en los tres (ver `test/README.md`).
 
 Las pruebas usan `pc/dist/msxdrop`; `MSXDROP=ruta` usa otro ejecutable. `cd pc && go test` comprueba los nombres 8.3, el CRC y la conversión de teclas.
 

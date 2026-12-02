@@ -5,33 +5,24 @@
 # types a program, runs it and reads the screen.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-run=$(realpath "$1"); secs=$2
-local=$here/local
-openmsx=${OPENMSX:-$HOME/.local/openMSX-integracion/bin/openmsx}
-fat="python3 -I $here/tools/fat.py $run/hd.dsk"
-msxdrop=${MSXDROP:-$here/../pc/dist/msxdrop}
+. "$here/lib.sh"
+run=$(abspath "$1"); secs=$2
+dsk=$run/hd.dsk
+now() { "$PY" -c 'import time; print(time.time())'; }
 
-mkdir -p "$run"
-cp --reflink=auto "$local/base.dsk" "$run/hd.dsk"
-$fat del AUTOEXEC.BAT
+copy_file "$local/base.dsk" "$dsk"
+fat "$dsk" del AUTOEXEC.BAT
 printf 'SET PATH=A:\\\r\nRAMHELPR I\r\nUNAPINET\r\nBASIC LOADR.BAS\r\n' > "$run/autoexec.bat"
 printf '10 BLOAD"MSXR.BIN",R\r\n' > "$run/autoexec.bas"
-$fat put "$run/autoexec.bat" AUTOEXEC.BAT
-$fat put "$run/autoexec.bas" LOADR.BAS
-$fat put "$here/../msx/build/MSXR.BIN" MSXR.BIN
+fat "$dsk" put "$run/autoexec.bat" AUTOEXEC.BAT
+fat "$dsk" put "$run/autoexec.bas" LOADR.BAS
+fat "$dsk" put "$here/../msx/build/MSXR.BIN" MSXR.BIN
 
 fails=0
-export XDG_RUNTIME_DIR=$run/rt
-mkdir -p "$XDG_RUNTIME_DIR"
-setsid "$msxdrop" serve --no-ap --bind 127.0.0.1 -v > "$run/server.log" 2>&1 &
-sleep 1
-if [[ ! -S $XDG_RUNTIME_DIR/msxdrop/control.sock ]]; then
-  echo "el servidor no arranca:"; cat "$run/server.log"; exit 99
-fi
+export XDG_RUNTIME_DIR=$(short_runtime msxdrop-remote-test)
+start_server "$run/server.log" --no-ap --bind 127.0.0.1 -v
 
-SECS=$secs SCR=$run/screen.txt HOME=$local/home timeout $((secs + 30)) "$openmsx" \
-  -machine Philips_NMS_8250 -ext ram1mb -ext NextorEmu -ext unapinet -hda "$run/hd.dsk" \
-  -script "${TCL:-$here/screen.tcl}" > "$run/openmsx.log" 2>&1 &
+run_openmsx "$secs" -machine Philips_NMS_8250 -ext ram1mb -ext NextorEmu -ext unapinet -hda "$dsk" > "$run/openmsx.log" 2>&1 &
 emu=$!
 
 # wait for the agent
@@ -40,15 +31,15 @@ for _ in $(seq 60); do
   sleep 1
 done
 "$msxdrop" remote info
-t0=$(date +%s.%N)
+t0=$(now)
 "$msxdrop" remote type 'CLS\n10 FOR I=1 TO 3: PRINT "LINEA";I*7: NEXT\nRUN\n'
-t1=$(date +%s.%N)
+t1=$(now)
 sleep 2
 "$msxdrop" remote screen > "$run/remote-screen.txt"
-t2=$(date +%s.%N)
+t2=$(now)
 echo "--- remote screen"
 cat "$run/remote-screen.txt"
-python3 -c "import sys; a,b,c=map(float,sys.argv[1:]); print(f'teclear: {b-a:.2f} s  leer pantalla: {c-b-2:.2f} s')" "$t0" "$t1" "$t2"
+"$PY" -c "import sys; a,b,c=map(float,sys.argv[1:]); print(f'teclear: {b-a:.2f} s  leer pantalla: {c-b-2:.2f} s')" "$t0" "$t1" "$t2"
 "$msxdrop" remote type 'PRINT FRE(0)\n'
 sleep 1
 "$msxdrop" remote screen | tail -4
@@ -60,12 +51,12 @@ printf 'x' > "$run/files/one.bin"
 head -c 2048 /dev/urandom > "$run/files/k2.bin"
 head -c 100000 /dev/urandom > "$run/files/k100.bin"
 for f in zero one k2 k100; do
-  t0=$(date +%s.%N)
-  "$msxdrop" remote put "$run/files/$f.bin" "${f^^}.BIN" -o
-  "$msxdrop" remote get "${f^^}.BIN" "$run/back/$f.bin"
-  t1=$(date +%s.%N)
+  t0=$(now)
+  "$msxdrop" remote put "$run/files/$f.bin" "$(upper $f).BIN" -o
+  "$msxdrop" remote get "$(upper $f).BIN" "$run/back/$f.bin"
+  t1=$(now)
   if cmp -s "$run/files/$f.bin" "$run/back/$f.bin"; then echo "OK    $f ida y vuelta"; else echo "FALLO $f"; fails=$((fails + 1)); fi
-  python3 -c "import sys,os; a,b=map(float,sys.argv[1:3]); n=os.path.getsize(sys.argv[3]); print(f'      {n} B en {b-a:.2f} s')" "$t0" "$t1" "$run/files/$f.bin"
+  "$PY" -c "import sys,os; a,b=map(float,sys.argv[1:3]); n=os.path.getsize(sys.argv[3]); print(f'      {n} B en {b-a:.2f} s')" "$t0" "$t1" "$run/files/$f.bin"
 done
 "$msxdrop" remote put "$run/files/one.bin" "ONE.BIN" && { echo "FALLO: sobrescribe sin -o"; fails=$((fails + 1)); } || echo "OK    no sobrescribe sin -o"
 # the normal queue (bar panel, msxdrop send) goes through MSXR too
@@ -90,10 +81,7 @@ grep -q "Uso: CALL MSXR" "$run/call.txt" && echo "OK    argumento malo" || { ech
 grep -q "Syntax error" "$run/call.txt" && echo "OK    otros CALL dan error" || { echo "FALLO otros CALL"; fails=$((fails + 1)); }
 
 wait $emu
-python3 -I -c "
-import socket,sys
-s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(b'{\"cmd\":\"quit\"}\n'); s.recv(100)" \
-  "$XDG_RUNTIME_DIR/msxdrop/control.sock"
+stop_server
 for want in "LINEA 7" "LINEA 14" "LINEA 21"; do
   grep -q "$want" "$run/remote-screen.txt" && echo "OK    $want" || { echo "FALLO $want"; fails=$((fails + 1)); }
 done

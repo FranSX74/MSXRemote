@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	Version      = "0.3.0"
+	Version      = "0.3.1"
 	DefaultPort  = 8090
 	AnnouncePort = 8091
 	MaxFile      = 32 * 1024 * 1024

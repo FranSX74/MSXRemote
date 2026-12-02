@@ -5,49 +5,38 @@
 # arrives in the inbox. Uses its own port (18090): the real service can stay on.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-run=$(realpath -m "$1"); secs=$2; margs=${3:-'*.BIN A:\DATOS.TXT NOHAY.XYZ 127.0.0.1:18090'}; shift 3 || shift $#
-local=$here/local
-openmsx=${OPENMSX:-$HOME/.local/openMSX-integracion/bin/openmsx}
-fat="python3 -I $here/tools/fat.py $run/hd.dsk"
-msxdrop=${MSXDROP:-$here/../pc/dist/msxdrop}
+. "$here/lib.sh"
+rm -rf "$1"
+run=$(abspath "$1"); secs=$2; margs=${3:-'*.BIN A:\DATOS.TXT NOHAY.XYZ 127.0.0.1:18090'}; shift 3 || shift $#
+dsk=$run/hd.dsk
 
-rm -rf "$run"; mkdir -p "$run/files" "$run/inbox" "$run/cfg/msxdrop"
-cp --reflink=auto "$local/base.dsk" "$run/hd.dsk"
+mkdir -p "$run/files" "$run/inbox" "$run/cfg/msxdrop"
+copy_file "$local/base.dsk" "$dsk"
 : > "$run/files/ZERO.BIN"
 printf 'x' > "$run/files/ONE.BIN"
 head -c 4096 /dev/urandom > "$run/files/K4.BIN"
 head -c 4097 /dev/urandom > "$run/files/K4P1.BIN"
 head -c 100000 /dev/urandom > "$run/files/K100.BIN"
 printf 'Hola desde el MSX\r\n' > "$run/files/DATOS.TXT"
-for f in ZERO ONE K4 K4P1 K100; do $fat put "$run/files/$f.BIN" "$f.BIN"; done
-$fat put "$run/files/DATOS.TXT" DATOS.TXT
+for f in ZERO ONE K4 K4P1 K100; do fat "$dsk" put "$run/files/$f.BIN" "$f.BIN"; done
+fat "$dsk" put "$run/files/DATOS.TXT" DATOS.TXT
 # ONE.BIN is already in the inbox: it must arrive as ONE(1).BIN
 printf 'viejo' > "$run/inbox/ONE.BIN"
 
-$fat del AUTOEXEC.BAT
+fat "$dsk" del AUTOEXEC.BAT
 printf 'SET PATH=A:\\\r\nRAMHELPR I\r\nUNAPINET\r\nMSXSEND %s\r\n' "$margs" > "$run/autoexec.bat"
-$fat put "$run/autoexec.bat" AUTOEXEC.BAT
-$fat put "$here/../msx/build/MSXSEND.COM" MSXSEND.COM
+fat "$dsk" put "$run/autoexec.bat" AUTOEXEC.BAT
+fat "$dsk" put "$here/../msx/build/MSXSEND.COM" MSXSEND.COM
 
-# short path: AF_UNIX sockets have a ~108 byte limit
-export XDG_RUNTIME_DIR=/run/user/$(id -u)/msxsend-test XDG_CONFIG_HOME=$run/cfg
-rm -rf "$XDG_RUNTIME_DIR"; mkdir -p "$XDG_RUNTIME_DIR"
-printf '{"inbox": "%s"}\n' "$run/inbox" > "$run/cfg/msxdrop/config.json"
-setsid "$msxdrop" serve --no-ap --no-announce --bind 127.0.0.1 --port 18090 -v "$@" > "$run/server.log" 2>&1 &
-sleep 1
-if [[ ! -S $XDG_RUNTIME_DIR/msxdrop/control.sock ]]; then
-  echo "el servidor no arranca:"; cat "$run/server.log"; exit 99
-fi
+export XDG_RUNTIME_DIR=$(short_runtime msxsend-test) XDG_CONFIG_HOME=$(winpath "$run/cfg")
+inbox=$(winpath "$run/inbox")
+printf '{"inbox": "%s"}\n' "$inbox" > "$run/cfg/msxdrop/config.json"
+start_server "$run/server.log" --no-ap --no-announce --bind 127.0.0.1 --port 18090 -v "$@"
 
-SECS=$secs SCR=$run/screen.txt HOME=$local/home timeout $((secs + 30)) "$openmsx" \
-  -machine Philips_NMS_8250 -ext NextorEmu -ext unapinet -hda "$run/hd.dsk" \
-  -script "${TCL:-$here/screen.tcl}" > "$run/openmsx.log" 2>&1
+run_openmsx "$secs" -machine Philips_NMS_8250 -ext NextorEmu -ext unapinet -hda "$dsk" > "$run/openmsx.log" 2>&1
 
 "$msxdrop" status > "$run/status.txt"
-python3 -I -c "
-import socket,sys
-s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(b'{\"cmd\":\"quit\"}\n'); s.recv(100)" \
-  "$XDG_RUNTIME_DIR/msxdrop/control.sock"
+stop_server
 
 echo "--- screen"
 cat "$run/screen.txt"

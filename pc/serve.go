@@ -43,8 +43,9 @@ func announcer(st *State, stop <-chan struct{}, loopbackOnly bool) {
 			return
 		case <-time.After(time.Second):
 		}
-		// 127.255.255.255 reaches emulators (openMSX UnapiNet) on this same PC
-		targets := map[string]bool{"127.255.255.255": true}
+		// Emulators on this same PC (openMSX UnapiNet listens on any address):
+		// 127.255.255.255 reaches them on Linux; macOS and Windows need 127.0.0.1.
+		targets := map[string]bool{"127.255.255.255": true, "127.0.0.1": true}
 		if !loopbackOnly {
 			targets["255.255.255.255"] = true
 			for _, a := range localAddresses() {
