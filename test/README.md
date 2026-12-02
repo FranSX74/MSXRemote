@@ -32,3 +32,5 @@ Funcionan también en macOS (bash 3.2) y en Windows con Git Bash. `lib.sh` reún
     XDG_RUNTIME_DIR=$(cat RUNDIR/rt.txt) ../pc/dist/msxdrop remote console
 
 Probada así en Linux, macOS y Windows (por `ssh -tt`): `PRINT "HOLA";2+3`, una línea con ñ, F4 (LIST) y Ctrl+Q.
+
+`remote-test.sh RUNDIR SEGUNDOS` prueba MSXR. `MACHINE=` y `RAMEXT=` cambian la máquina y la ampliación de memoria (por defecto `Philips_NMS_8250` y `ram1mb`). openMSX no trae una de 256 KB: para probarla, copia `ram512k.xml` a `local/home/.openMSX/share/extensions/ram256k.xml` y cambia 512 por 256.

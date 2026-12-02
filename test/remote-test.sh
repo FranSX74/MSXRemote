@@ -3,6 +3,7 @@
 # Usage: remote-test.sh RUNDIR SECONDS
 # Boots Nextor, enters BASIC, BLOADs MSXR.BIN, then drives the MSX from the PC:
 # types a program, runs it and reads the screen.
+# MACHINE= and RAMEXT= change the machine and the memory extension.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/lib.sh"
@@ -22,7 +23,7 @@ fails=0
 export XDG_RUNTIME_DIR=$(short_runtime msxdrop-remote-test)
 start_server "$run/server.log" --no-ap --bind 127.0.0.1 -v
 
-run_openmsx "$secs" -machine Philips_NMS_8250 -ext ram1mb -ext NextorEmu -ext unapinet -hda "$dsk" > "$run/openmsx.log" 2>&1 &
+run_openmsx "$secs" -machine "${MACHINE:-Philips_NMS_8250}" -ext "${RAMEXT:-ram1mb}" -ext NextorEmu -ext unapinet -hda "$dsk" > "$run/openmsx.log" 2>&1 &
 emu=$!
 
 # wait for the agent
