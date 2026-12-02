@@ -191,10 +191,14 @@ func typeBytes(data []byte, wait float64) bool {
 }
 
 func clipboard() (string, error) {
+	if runtime.GOOS == "windows" {
+		if t, ok := nativeClipboard(); ok {
+			return t, nil
+		}
+		return "", fmt.Errorf("el portapapeles no tiene texto")
+	}
 	var c *exec.Cmd
 	switch runtime.GOOS {
-	case "windows":
-		c = exec.Command("powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw")
 	case "darwin":
 		c = exec.Command("pbpaste")
 	default:
@@ -207,6 +211,29 @@ func clipboard() (string, error) {
 	}
 	out, err := c.Output()
 	return string(out), err
+}
+
+// pasteKeys turns pasted text into MSX keys: one Enter per line, trailing
+// blanks and empty lines at the end dropped. It also gives the number of
+// lines and the lines (up to 10) longer than BASIC takes.
+func pasteKeys(t string) ([]byte, int, []int) {
+	var ls []string
+	for _, l := range strings.Split(strings.ReplaceAll(t, "\r\n", "\n"), "\n") {
+		ls = append(ls, strings.TrimRight(l, " \t\r"))
+	}
+	for len(ls) > 0 && ls[len(ls)-1] == "" {
+		ls = ls[:len(ls)-1]
+	}
+	if len(ls) == 0 {
+		return nil, 0, nil
+	}
+	var long []int
+	for i, l := range ls {
+		if utf8.RuneCountInString(l) > 255 && len(long) < 10 {
+			long = append(long, i+1)
+		}
+	}
+	return toMSXKeys(strings.Join(ls, "\n") + "\n"), len(ls), long
 }
 
 func cmdRemotePaste(text []string) {
@@ -223,30 +250,17 @@ func cmdRemotePaste(text []string) {
 			die("el portapapeles está vacío o no tiene texto")
 		}
 	}
-	var ls []string
-	for _, l := range strings.Split(strings.ReplaceAll(t, "\r\n", "\n"), "\n") {
-		ls = append(ls, strings.TrimRight(l, " \t\r"))
-	}
-	for len(ls) > 0 && ls[len(ls)-1] == "" {
-		ls = ls[:len(ls)-1]
-	}
-	if len(ls) == 0 {
+	data, n, long := pasteKeys(t)
+	if n == 0 {
 		die("no hay nada que teclear")
-	}
-	var long []int
-	for i, l := range ls {
-		if utf8.RuneCountInString(l) > 255 && len(long) < 10 {
-			long = append(long, i+1)
-		}
 	}
 	if len(long) > 0 {
 		fmt.Fprintf(os.Stderr, "aviso: líneas de más de 255 caracteres (BASIC las corta): %v\n", long)
 	}
-	data := toMSXKeys(strings.Join(ls, "\n") + "\n")
 	if !typeBytes(data, max(30, float64(len(data))/20)) {
 		die(typeHelp)
 	}
-	fmt.Printf("%d líneas, %d teclas\n", len(ls), len(data))
+	fmt.Printf("%d líneas, %d teclas\n", n, len(data))
 }
 
 // ---------------------------------------------------------------- console

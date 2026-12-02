@@ -8,14 +8,14 @@ Conecta un MSX con el PC por wifi o por red: archivos en los dos sentidos y cont
 | `MSXSEND.COM` | Manda archivos del MSX al PC. |
 | `MSXR.BIN` | Residente para BASIC: desde el PC tecleas en el MSX, lees su pantalla, pegas listados, pasas archivos y usas una consola. |
 
-- **PC:** un servicio pequeño (`msxdrop`, un solo ejecutable sin dependencias, escrito en Go) con una página web para manejarlo. En el escritorio Linux Omarchy hay además un plugin para la barra.
+- **PC:** un servicio pequeño (`msxdrop`, un solo ejecutable sin dependencias, escrito en Go) con una página web para manejarlo. En Windows, macOS, Linux y FreeBSD, MSXRemote pone un icono en la bandeja o la barra de menús, sin ventana de terminal. En el escritorio Linux Omarchy hay además un plugin para la barra.
 - **MSX:** los tres programas, en ensamblador Z80, de 3 a 4 KB cada uno. Están ya compilados en [Releases](../../releases).
 
 No hay seguridad en el protocolo: está pensado para una red local y para un Z80. La seguridad de la wifi la pone WPA2, y el cifrado lo hace el ESP.
 
 ## Cómo funciona
 
-1. Enciendes el servidor en el PC (clic derecho en el icono o `msxdrop on`).
+1. Enciendes el servidor en el PC: abres MSXRemote, clic derecho en el icono de Omarchy o `msxdrop on`.
 2. En el MSX ejecutas `MSXDROP`. El MSX busca el PC solo: escucha el anuncio UDP del puerto 8091 y, si no lo oye, prueba con la puerta de enlace, que es el PC cuando el MSX está en la red wifi del propio PC.
 3. Desde el panel eliges archivos ("Enviar archivos…") o usas `msxdrop send ARCHIVO...`.
 4. El MSX los baja uno a uno y los guarda en el directorio actual.
@@ -28,36 +28,60 @@ Para que sea fiable aunque el ESP vaya justo:
 - **No pisa lo que ya tienes sin preguntar.** Si el archivo ya existe, el MSX pregunta `Sobrescribir? (S/N)`. Si nadie responde en 15 segundos, no lo sobrescribe, y el panel ofrece "Reenviar y sobrescribir".
 - **Nombres 8.3 desde el PC.** El PC convierte los nombres a 8.3 (sin acentos, `~1` si hay choque) y los pide por número, nunca por nombre.
 
-## La página web (Windows, macOS y Linux)
+## MSXRemote: el icono en la bandeja (Windows, macOS, Linux y FreeBSD)
+
+MSXRemote lleva el servicio dentro y pone un icono en la bandeja de Windows, en la barra de menús de macOS o en el área de notificación de KDE, XFCE y otros escritorios. No abre ninguna terminal. Un clic en el icono abre un menú:
+
+- el estado del MSX y la orden que hay que escribir en él (`MSXDROP` o `MSXDROP <ip>`);
+- **Enviar archivos…** con el selector del sistema;
+- **Abrir panel**: la página web completa en el navegador;
+- **Pegar en el MSX** (con MSXR conectado): teclea el texto del portapapeles;
+- **Lo recibido del MSX**: abrir la carpeta o cambiarla;
+- **Cancelar envíos** (si hay cola);
+- **Arrancar al iniciar sesión** (apagada por defecto);
+- **Salir**.
+
+El icono cambia con el estado: un punto verde (o relleno en macOS) con el MSX conectado y magenta (o hueco) mientras se envía; el porcentaje sale al pasar el ratón (en macOS, junto al icono). Las notificaciones avisan de lo que llega y de lo que se envía. El menú sale en español o en inglés según el idioma del sistema.
+
+Descargas, en [Releases](../../releases):
+
+| Sistema | Archivo | Qué lleva |
+| --- | --- | --- |
+| Windows | `MSXRemote-0.4.0-windows-amd64.zip` (o `-arm64`) | `MSXRemote.exe` (el icono), `msxdrop.exe` (consola) y `LEEME.txt` |
+| macOS 11 o posterior | `MSXRemote-0.4.0-macos.zip` | `MSXRemote.app` (Intel y Apple Silicon) y `msxdrop` (terminal) |
+| Linux | `msxdrop-linux-amd64` (o `-arm64`) | `msxdrop tray` pone el icono |
+| FreeBSD | `msxdrop-freebsd-amd64` | `msxdrop tray` pone el icono |
+
+Si MSXRemote ya está abierto, abrirlo otra vez muestra el panel. `msxdrop` en la terminal (`send`, `status`, `remote console`…) habla con el servicio de MSXRemote.
+
+Los programas no van firmados, así que la primera vez el sistema avisa:
+- **Windows:** SmartScreen dice "Windows protegió su PC": pulsa "Más información" y "Ejecutar de todas formas". El cortafuegos pregunta si dejas que use la red: acepta en redes privadas, o el MSX no llegará al PC.
+- **macOS:** descomprime el zip y mueve `MSXRemote.app` a Aplicaciones. La primera vez, clic derecho y "Abrir"; si macOS no ofrece abrirla, Ajustes del Sistema > Privacidad y seguridad > "Abrir igualmente". También vale `xattr -dr com.apple.quarantine MSXRemote.app` en la terminal.
+- **Linux y FreeBSD:** `chmod +x msxdrop-*`.
+
+En Linux y FreeBSD el icono usa StatusNotifierItem (D-Bus):
+- **KDE Plasma:** funciona tal cual.
+- **XFCE:** con el complemento de bandeja del panel ("Status Tray"; probado en GhostBSD).
+- **GNOME:** necesita la extensión AppIndicator (Ubuntu y Fedora la traen). Sin ella, MSXRemote avisa y abre el panel en el navegador; el servicio sigue en marcha y `msxdrop off` lo para.
+
+"Arrancar al iniciar sesión" escribe una entrada en el registro del usuario (Windows), un LaunchAgent en `~/Library/LaunchAgents` (macOS) o `~/.config/autostart/msxremote.desktop` (Linux y FreeBSD).
+
+## La página web
 
 El servicio sirve una página en **http://localhost:8090/** desde la que puedes:
 - arrastrar archivos para mandarlos al MSX, con la cola, el progreso, cancelar y reenviar;
 - ver lo que llega con MSXSEND, descargarlo, y abrir o cambiar la carpeta;
-- con MSXR: la pantalla del MSX en vivo (haz clic y escribe), teclear un texto o listado, y pedir o dejar un archivo en el disco del MSX.
+- con MSXR: la pantalla del MSX en vivo (haz clic y escribe), teclear un texto o listado, y pedir o dejar un archivo en el disco del MSX. La pantalla mide lo mismo en 80, 40 o 32 columnas: como en el MSX, en 40 y 32 los caracteres se ensanchan.
 
 Sale en español o en inglés según el idioma del navegador, en modo claro u oscuro según el sistema.
 
 Solo responde desde el propio PC. El puerto 8090 está abierto a la red para el MSX, pero desde otro equipo la página y su API devuelven 403.
 
-Para arrancarla, baja de [Releases](../../releases) el ejecutable de tu sistema y ábrelo:
-
-| Sistema | Archivo |
-| --- | --- |
-| Windows | `msxdrop-windows-amd64.exe` (o `-arm64`) |
-| macOS | `msxdrop-darwin-arm64` (Apple Silicon) o `msxdrop-darwin-amd64` (Intel) |
-| Linux | `msxdrop-linux-amd64` (o `-arm64`) |
-| FreeBSD | `msxdrop-freebsd-amd64` |
-
-En Windows y macOS, un doble clic arranca el servicio y abre el navegador. Desde una terminal, en cualquier sistema:
+Sin icono, desde una terminal, en cualquier sistema:
 
 ```sh
 msxdrop ui        # arranca el servicio y abre el navegador (Ctrl+C lo para)
 ```
-
-Los ejecutables no van firmados, así que la primera vez el sistema avisa:
-- **Windows:** SmartScreen dice "Windows protegió su PC": pulsa "Más información" y "Ejecutar de todas formas". El cortafuegos pregunta si dejas que `msxdrop` use la red: acepta en redes privadas, o el MSX no llegará al PC.
-- **macOS:** `chmod +x msxdrop-darwin-*` y `xattr -d com.apple.quarantine msxdrop-darwin-*` en la terminal. Si no, con clic derecho y "Abrir".
-- **Linux y FreeBSD:** `chmod +x msxdrop-*`.
 
 La página va dentro del ejecutable. Las órdenes de terminal (`msxdrop send`, `remote …`) funcionan en todos los sistemas, también en Windows 10 y 11.
 
@@ -67,12 +91,14 @@ La página va dentro del ejecutable. Las órdenes de terminal (`msxdrop send`, `
 ./install.sh
 ```
 
-El instalador hace tres cosas:
+El instalador (Linux y FreeBSD, sin root) hace tres cosas:
 - Copia `msxdrop` en `~/.local/bin`. Si tienes Go, lo compila antes (`pc/build.sh`); si no, usa `pc/dist/msxdrop` (pon ahí el ejecutable de Releases).
-- Crea la unidad de usuario `msxdrop.service`.
-- Añade el plugin `msxdrop` a la barra de Omarchy.
+- Crea la unidad de usuario `msxdrop.service` (solo con systemd).
+- En Omarchy, añade el plugin `msxdrop` a la barra. En otros escritorios (KDE, GNOME, XFCE…), añade MSXRemote al menú de aplicaciones, con su icono: abre `msxdrop tray`.
 
-En el icono de la barra:
+`pc/build.sh all` compila para todos los sistemas y hace los zip de Windows. `MSXRemote.app` necesita cgo, así que se hace en un Mac con `pc/macos/build-app.sh` (Go y las herramientas de línea de órdenes de Xcode). `pc/icons/make.sh` genera los iconos y `pc/icons/winres.sh` el icono y la versión de los `.exe` (con `llvm-windres`).
+
+En el plugin de Omarchy:
 
 | Clic | Acción |
 | --- | --- |
@@ -174,12 +200,17 @@ msxdrop inbox --pick | --open      elegirla con el selector o abrirla
 
 ## MSXR: el MSX en BASIC, manejado desde el PC
 
-`MSXR.BIN` es un residente para MSX-BASIC (necesita Nextor o MSX-DOS 2, por las rutinas del mapper). Mientras BASIC espera una tecla, atiende al PC:
+`MSXR.BIN` es un residente para MSX-BASIC. Mientras BASIC espera una tecla, atiende al PC:
 - el PC puede teclear en el MSX y leer su pantalla;
 - puede mandar y pedir archivos;
 - la cola normal del panel también llega por él.
 
 Así puedes cargar un programa BASIC desde el PC, ejecutarlo y ver el resultado sin tocar el MSX.
+
+Requisitos:
+- **Nextor o MSX-DOS 2**, y entrar en BASIC desde ellos: MSXR pide su segmento a las rutinas del mapper que instalan.
+- **Más de 128 KB de memoria mapeada.** MSXR ocupa 3 KB, pero en un segmento propio de 16 KB. Con 128 KB, MSX-DOS 2, RAMHELPR y UNAPINET ya los usan todos y MSXR dice `No hay segmentos libres`.
+- Vale un MSX1: probado en openMSX con un Philips VG-8020 y un cartucho de 256 KB o de 512 KB.
 
 ```
 BLOAD"MSXR.BIN",R          en BASIC (o en la última línea de un programa)
@@ -190,7 +221,7 @@ CALL MSXR("192.168.1.20")  usar ese PC si no llega el anuncio UDP
 
 Mientras MSXR espera al PC, el cursor sale en magenta (color 13) en 80 columnas y en SCREEN 1. En 40 columnas todo el texto comparte color y el cursor no cambia.
 
-Al cargarlo, MSXR teclea solo una línea `CLEAR200,...:DEFUSR=...:Q=USR(0)`. Con ella BASIC le hace sitio, unos 200 bytes bajo HIMEM. El resto vive en un segmento propio del mapper, así que BASIC casi no pierde memoria.
+Al cargarlo, MSXR teclea solo una línea `CLEAR200,...:DEFUSR=...:Q=USR(0)`. Con ella BASIC le hace sitio, 212 bytes bajo HIMEM. El resto vive en un segmento propio del mapper, así que BASIC casi no pierde memoria.
 
 En el PC:
 
@@ -252,7 +283,11 @@ Anuncio: datagrama UDP al puerto 8091 con `MSXD!` + puerto (2 bytes, little endi
 
 En openMSX va a unos 13 KB/s con trozos de 8 KB y a unos 8,5 KB/s con 4 KB. En el MSXBook real la velocidad dependerá del ESP.
 
-`test/fakemsx` prueba el servicio en cualquier sistema sin emulador: hace de MSXDROP, MSXSEND y MSXR y usa la CLI (`cd test/fakemsx && go run . ../../pc/dist/msxdrop`). Con `go run . msxr 8090` hace de MSXR con una pantalla de 40×24 que recoge lo tecleado, para probar `msxdrop remote console` sin MSX. Pasa en Linux, macOS 26 (Apple Silicon) y Windows 11. Los scripts de openMSX de abajo también pasan en los tres (ver `test/README.md`).
+`test/fakemsx` prueba el servicio en cualquier sistema sin emulador: hace de MSXDROP, MSXSEND y MSXR y usa la CLI (`cd test/fakemsx && go run . ../../pc/dist/msxdrop`). Con `go run . msxr 8090 [ANCHO]` hace de MSXR con una pantalla de 40×24 (o de 32 a 80 columnas) que recoge lo tecleado, para probar `msxdrop remote console` sin MSX. Pasa en Linux, macOS 26 (Apple Silicon) y Windows 11. Los scripts de openMSX de abajo también pasan en los tres (ver `test/README.md`).
+
+`test/remote-test.sh` prueba MSXR; con `MACHINE=` y `RAMEXT=` cambia la máquina y la memoria (por ejemplo `MACHINE=Philips_VG_8020 RAMEXT=ram512k`).
+
+MSXRemote se ha probado con openMSX en Windows 11, macOS 26 y GhostBSD (FreeBSD 15.1 con XFCE): envío y recepción en los dos sentidos.
 
 Las pruebas usan `pc/dist/msxdrop`; `MSXDROP=ruta` usa otro ejecutable. `cd pc && go test` comprueba los nombres 8.3, el CRC y la conversión de teclas.
 

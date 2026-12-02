@@ -319,6 +319,7 @@ type serveOpts struct {
 	fault      float64
 	verbose    bool
 	onReady    func(port int)
+	started    func(st *State, quit func()) // the tray uses it to read the state and to stop
 }
 
 func serve(o serveOpts) error {
@@ -374,6 +375,9 @@ func serve(o serveOpts) error {
 	if o.onReady != nil {
 		o.onReady(cfg.Port)
 	}
+	if o.started != nil {
+		o.started(st, quit)
+	}
 	<-stop
 	srv.Close()
 	remoteLn.Close()
@@ -407,6 +411,9 @@ func hasUnit() bool {
 }
 
 func cmdOn() {
+	if running() { // maybe MSXRemote (the tray) runs it
+		return
+	}
 	if hasUnit() {
 		if out, err := systemctl("start", "msxdrop.service"); err != nil {
 			die(out)
@@ -433,7 +440,10 @@ func cmdOff() {
 		if out, err := systemctl("stop", "msxdrop.service"); err != nil {
 			die(out)
 		}
-		return
+		if !running() {
+			return
+		}
+		// still running: MSXRemote (the tray), not the systemd unit
 	}
 	if _, err := callRaw(Request{Cmd: "quit"}); err != nil && running() {
 		die(err.Error())

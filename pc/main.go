@@ -16,9 +16,36 @@ import (
 	"time"
 )
 
+// defaultCmd is what runs with no arguments. MSXRemote.exe (Windows, no
+// console) and MSXRemote.app are built with -X main.defaultCmd=tray.
+var defaultCmd = ""
+
+// gui: there is no terminal to write to; errors go to a message box.
+var gui = false
+
 func die(msg string) {
-	fmt.Fprintln(os.Stderr, "msxdrop: "+msg)
+	if gui {
+		errorBox(msg)
+	} else {
+		fmt.Fprintln(os.Stderr, "msxdrop: "+msg)
+	}
 	os.Exit(1)
+}
+
+type stateHead struct {
+	Running bool `json:"running"`
+	PID     int  `json:"pid"`
+	Port    int  `json:"port"`
+}
+
+// readStateFile reads the head of the state file the service writes.
+func readStateFile() (stateHead, error) {
+	var s stateHead
+	data, err := os.ReadFile(StateFile)
+	if err == nil {
+		err = json.Unmarshal(data, &s)
+	}
+	return s, err
 }
 
 func quietLog() *log.Logger { return log.New(io.Discard, "", 0) }
@@ -120,6 +147,7 @@ Uso: msxdrop ORDEN [opciones]
   resend [-o] ID       reenviar un archivo del historial
   clear                vaciar el historial
   ui                   abrir la página web (arranca el servicio si hace falta)
+  tray                 servicio con icono en la bandeja (Windows, Linux, FreeBSD) o la barra de menús (macOS)
   inbox [DIR] [--pick] [--open]
                        carpeta donde se guarda lo que manda MSXSEND
   remote screen|type|paste|console|info|put|get|run ...
@@ -139,6 +167,10 @@ Uso: msxdrop ORDEN [opciones]
 
 func main() {
 	argv := os.Args[1:]
+	if len(argv) == 0 && defaultCmd != "" {
+		argv = []string{defaultCmd}
+		gui = defaultCmd == "tray"
+	}
 	if len(argv) == 0 {
 		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 			argv = []string{"ui"} // double click
@@ -215,6 +247,8 @@ func main() {
 		call(Request{Cmd: "clear"})
 	case "ui":
 		cmdUI()
+	case "tray":
+		cmdTray()
 	case "inbox":
 		cmdInbox(parseArgs(rest, spec{bools: []string{"--pick", "--open"}}, nil))
 	case "remote":
@@ -279,7 +313,7 @@ func cmdStatus(a args) {
 	}
 	m := st.MSX
 	if m.Connected {
-		fmt.Printf("MSX: conectado (%s %s)\n", deref(m.Name), deref(m.IP))
+		fmt.Printf("MSX: conectado (%s)\n", strings.TrimSpace(deref(m.Name)+" "+deref(m.IP)))
 	} else {
 		fmt.Println("MSX: esperando")
 	}
@@ -518,13 +552,9 @@ set o to o & POSIX path of f & linefeed
 end repeat
 return o`, title))
 		case "windows":
-			files = psPick(`Add-Type -AssemblyName System.Windows.Forms
-$d = New-Object System.Windows.Forms.OpenFileDialog
-$d.Multiselect = $true; $d.Title = $env:MSXDROP_TITLE
-if ($d.ShowDialog() -eq 'OK') { $d.FileNames }`, title)
-		default: // no gi: the stock chooser, without the folder
-			out, _ := exec.Command("omarchy-file-select", "--title", title, "--multiple").Output()
-			files = lines(out)
+			files = nativePickFiles(title, folder)
+		default: // no portal: the desktop's own chooser
+			files = toolPick(title, folder, false)
 		}
 	}
 	if len(files) > 0 {
@@ -544,13 +574,11 @@ func pickFolder(title, startDir string) string {
 		case "darwin":
 			out = osaPick(fmt.Sprintf("return POSIX path of (choose folder with prompt %q)", title))
 		case "windows":
-			out = psPick(`Add-Type -AssemblyName System.Windows.Forms
-$d = New-Object System.Windows.Forms.FolderBrowserDialog
-$d.Description = $env:MSXDROP_TITLE; $d.SelectedPath = $env:MSXDROP_START
-if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }`, title, "MSXDROP_START="+startDir)
+			if d := nativePickFolder(title, startDir); d != "" {
+				out = []string{d}
+			}
 		default:
-			b, _ := exec.Command("omarchy-file-select", "--title", title, "--directory").Output()
-			out = lines(b)
+			out = toolPick(title, startDir, true)
 		}
 	}
 	if len(out) == 0 {
@@ -559,14 +587,37 @@ if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }`, title, "MSXDROP_START="+star
 	return out[0]
 }
 
-func osaPick(script string) []string {
-	out, _ := exec.Command("osascript", "-e", script).Output()
+// toolPick asks kdialog (KDE), zenity (GNOME, XFCE) or omarchy-file-select,
+// the first one installed.
+func toolPick(title, dir string, folder bool) []string {
+	if dir == "" {
+		dir = home()
+	}
+	var cmd []string
+	switch {
+	case has("kdialog") && folder:
+		cmd = []string{"kdialog", "--title", title, "--getexistingdirectory", dir}
+	case has("kdialog"):
+		cmd = []string{"kdialog", "--title", title, "--multiple", "--separate-output", "--getopenfilename", dir}
+	case has("zenity") && folder:
+		cmd = []string{"zenity", "--file-selection", "--directory", "--title", title, "--filename", dir + "/"}
+	case has("zenity"):
+		cmd = []string{"zenity", "--file-selection", "--multiple", "--separator", "\n", "--title", title, "--filename", dir + "/"}
+	case folder:
+		cmd = []string{"omarchy-file-select", "--title", title, "--directory"}
+	default:
+		cmd = []string{"omarchy-file-select", "--title", title, "--multiple"}
+	}
+	out, _ := exec.Command(cmd[0], cmd[1:]...).Output()
 	return lines(out)
 }
 
-func psPick(script, title string, env ...string) []string {
-	c := exec.Command("powershell", "-NoProfile", "-STA", "-Command", script)
-	c.Env = append(append(os.Environ(), "MSXDROP_TITLE="+title), env...)
-	out, _ := c.Output()
+func has(prog string) bool {
+	_, err := exec.LookPath(prog)
+	return err == nil
+}
+
+func osaPick(script string) []string {
+	out, _ := exec.Command("osascript", "-e", script).Output()
 	return lines(out)
 }

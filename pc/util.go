@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	Version      = "0.3.2"
+	Version      = "0.4.0"
 	DefaultPort  = 8090
 	AnnouncePort = 8091
 	MaxFile      = 32 * 1024 * 1024
@@ -333,7 +333,14 @@ func fromLatin1(s string) []byte {
 
 // ---------------------------------------------------------------- desktop
 
+// trayNotify, when set, shows notifications from the tray icon.
+var trayNotify func(title, body string)
+
 func notify(title, body string, critical bool) {
+	if trayNotify != nil {
+		trayNotify(title, body)
+		return
+	}
 	switch runtime.GOOS {
 	case "windows":
 		return
