@@ -249,7 +249,7 @@ En openMSX va a unos 13 KB/s con trozos de 8 KB y a unos 8,5 KB/s con 4 KB. En e
 
 Las pruebas usan `pc/dist/msxdrop`; `MSXDROP=ruta` usa otro ejecutable. `cd pc && go test` comprueba los nombres 8.3, el CRC y la conversión de teclas.
 
-`pc/msxdrop` es la versión anterior en Python. Queda solo como referencia.
+La versión anterior, en Python, está en la release v0.2.
 
 ## Agradecimientos
 
