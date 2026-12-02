@@ -54,6 +54,11 @@ En Windows y macOS, un doble clic arranca el servicio y abre el navegador. Desde
 msxdrop ui        # arranca el servicio y abre el navegador (Ctrl+C lo para)
 ```
 
+Los ejecutables no van firmados, así que la primera vez el sistema avisa:
+- **Windows:** SmartScreen dice "Windows protegió su PC": pulsa "Más información" y "Ejecutar de todas formas". El cortafuegos pregunta si dejas que `msxdrop` use la red: acepta en redes privadas, o el MSX no llegará al PC.
+- **macOS:** `chmod +x msxdrop-darwin-*` y `xattr -d com.apple.quarantine msxdrop-darwin-*` en la terminal. Si no, con clic derecho y "Abrir".
+- **Linux y FreeBSD:** `chmod +x msxdrop-*`.
+
 La página va dentro del ejecutable. Las órdenes de terminal (`msxdrop send`, `remote …`) funcionan en todos los sistemas, también en Windows 10 y 11.
 
 ## Instalación en el PC
@@ -246,6 +251,8 @@ Anuncio: datagrama UDP al puerto 8091 con `MSXD!` + puerto (2 bytes, little endi
 - Descubrimiento sin IP, "ya existe", sobrescribir, cancelar desde el PC a mitad de envío y salir con ESC.
 
 En openMSX va a unos 13 KB/s con trozos de 8 KB y a unos 8,5 KB/s con 4 KB. En el MSXBook real la velocidad dependerá del ESP.
+
+`test/fakemsx` prueba el servicio en cualquier sistema sin emulador: hace de MSXDROP, MSXSEND y MSXR y usa la CLI (`cd test/fakemsx && go run . ../../pc/dist/msxdrop`). Pasa en Linux, macOS 26 (Apple Silicon) y Windows 11.
 
 Las pruebas usan `pc/dist/msxdrop`; `MSXDROP=ruta` usa otro ejecutable. `cd pc && go test` comprueba los nombres 8.3, el CRC y la conversión de teclas.
 

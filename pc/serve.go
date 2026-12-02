@@ -393,7 +393,11 @@ func systemctl(args ...string) (string, error) {
 }
 
 // hasUnit: the service is installed for systemd (install.sh does it on Linux).
+// MSXDROP_NO_SYSTEMD=1 leaves systemd out (tests).
 func hasUnit() bool {
+	if os.Getenv("MSXDROP_NO_SYSTEMD") != "" {
+		return false
+	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return false
 	}
