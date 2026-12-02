@@ -309,6 +309,22 @@ func consoleKeysOf(raw []byte) []byte {
 	return out
 }
 
+// splitUTF8Tail keeps apart an incomplete UTF-8 character at the end of b.
+func splitUTF8Tail(b []byte) ([]byte, []byte) {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-3; i-- {
+		if b[i] < 0x80 {
+			break
+		}
+		if b[i] >= 0xc0 { // lead byte
+			if !utf8.FullRune(b[i:]) {
+				return b[:i], append([]byte(nil), b[i:]...)
+			}
+			break
+		}
+	}
+	return b, nil
+}
+
 func padRight(s string, w int) string {
 	r := []rune(s)
 	if len(r) > w {
@@ -418,12 +434,14 @@ func cmdRemoteConsole(interval float64) {
 		restoreVT()
 	}()
 	buf := make([]byte, 256)
+	var pending []byte // a UTF-8 character cut between two reads
 	for {
 		n, err := os.Stdin.Read(buf)
 		if err != nil || n == 0 {
 			return
 		}
-		raw := buf[:n]
+		raw := append(pending, buf[:n]...)
+		raw, pending = splitUTF8Tail(raw)
 		for _, q := range consoleQuit {
 			if bytes.Contains(raw, q) {
 				return

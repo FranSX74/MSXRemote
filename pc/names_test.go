@@ -30,5 +30,9 @@ func TestSameAsPython(t *testing.T) {
 	eq("crc", fmt.Sprintf("%04X", crc16([]byte("123456789"))), "29B1")
 	eq("keys", fmt.Sprintf("%x", toMSXKeys("¿Qué tal? ñ €ł\n")), "a85175822074616c3f20a4203f3f0d")
 	eq("unescape", unescape(`a\nb\x41ñ\q\\`), "a\nbAñ\\q\\")
+	a, b := splitUTF8Tail([]byte("añ\xc3"))
+	eq("utf8 tail", fmt.Sprintf("%q %q", a, b), `"añ" "\xc3"`)
+	a, b = splitUTF8Tail([]byte("ñ"))
+	eq("utf8 whole", fmt.Sprintf("%q %q", a, b), `"ñ" ""`)
 	eq("console", fmt.Sprintf("%x", consoleKeysOf([]byte("\x1b[Aab\x7f\x1bOP\x1b\xc3\xb1"))), "1e616208636f6c6f72201b3f")
 }
