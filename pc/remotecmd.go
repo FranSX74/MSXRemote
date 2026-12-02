@@ -398,7 +398,7 @@ func cmdRemoteConsole(interval float64) {
 				if time.Since(lastKey).Seconds() < fastFor {
 					every = fast
 				}
-				msg := fmt.Sprintf(" MSXR · Ctrl+Q sale · pantalla cada %g s", every)
+				msg := fmt.Sprintf(" MSXR · Ctrl+Q sale · cada %g s", every)
 				if len(toStrings(sc["lines"])) == 0 {
 					msg = fmt.Sprintf(" SCREEN %v: no es un modo de texto ·", sc["mode"]) + msg
 				}

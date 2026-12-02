@@ -26,3 +26,9 @@ Hace falta la build de openMSX con UnapiNet (`~/.local/openMSX-integracion/bin/o
 Funcionan también en macOS (bash 3.2) y en Windows con Git Bash. `lib.sh` reúne lo que cambia de un sistema a otro.
 - macOS: `OPENMSX=…/openMSX.app/Contents/MacOS/openmsx`.
 - Windows: `OPENMSX=…/install/bin/openmsx.exe` y `OPENMSX_SYSTEM_DATA` con la carpeta `share` en formato Windows (`cygpath -w`). openMSX necesita el escritorio: por SSH hay que lanzar las pruebas con una tarea programada interactiva, no directamente. `tools/fat.py` lee y escribe la FAT16 de la imagen (ls, get, put, del).
+
+`console-test.sh RUNDIR SEGUNDOS` arranca openMSX con MSXR cargado en BASIC y el servicio, y espera a que MSXR conecte (`RUNDIR/READY`). La consola necesita un terminal, así que se abre aparte:
+
+    XDG_RUNTIME_DIR=$(cat RUNDIR/rt.txt) ../pc/dist/msxdrop remote console
+
+Probada así en Linux, macOS y Windows (por `ssh -tt`): `PRINT "HOLA";2+3`, una línea con ñ, F4 (LIST) y Ctrl+Q.
