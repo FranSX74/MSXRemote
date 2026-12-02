@@ -9,7 +9,7 @@ run=$(realpath -m "$1"); secs=$2; margs=${3:-'*.BIN A:\DATOS.TXT NOHAY.XYZ 127.0
 local=$here/local
 openmsx=${OPENMSX:-$HOME/.local/openMSX-integracion/bin/openmsx}
 fat="python3 -I $here/tools/fat.py $run/hd.dsk"
-msxdrop=$here/../pc/msxdrop
+msxdrop=${MSXDROP:-$here/../pc/dist/msxdrop}
 
 rm -rf "$run"; mkdir -p "$run/files" "$run/inbox" "$run/cfg/msxdrop"
 cp --reflink=auto "$local/base.dsk" "$run/hd.dsk"

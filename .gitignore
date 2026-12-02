@@ -1,3 +1,4 @@
 test/local/
 msx/build/
 __pycache__/
+pc/dist/

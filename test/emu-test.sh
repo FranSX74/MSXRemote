@@ -9,7 +9,7 @@ run=$(realpath "$1"); secs=$2; margs=$3; shift 3
 local=$here/local
 openmsx=${OPENMSX:-$HOME/.local/openMSX-integracion/bin/openmsx}
 fat="python3 -I $here/tools/fat.py $run/hd.dsk"
-msxdrop=$here/../pc/msxdrop
+msxdrop=${MSXDROP:-$here/../pc/dist/msxdrop}
 
 cp --reflink=auto "$local/base.dsk" "$run/hd.dsk"
 $fat del AUTOEXEC.BAT

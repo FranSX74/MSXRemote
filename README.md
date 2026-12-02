@@ -8,7 +8,7 @@ Conecta un MSX con el PC por wifi o por red: archivos en los dos sentidos y cont
 | `MSXSEND.COM` | Manda archivos del MSX al PC. |
 | `MSXR.BIN` | Residente para BASIC: desde el PC tecleas en el MSX, lees su pantalla, pegas listados, pasas archivos y usas una consola. |
 
-- **PC:** un servicio pequeño (`msxdrop`, Python sin dependencias) con una página web para manejarlo. En el escritorio Linux Omarchy hay además un plugin para la barra.
+- **PC:** un servicio pequeño (`msxdrop`, un solo ejecutable sin dependencias, escrito en Go) con una página web para manejarlo. En el escritorio Linux Omarchy hay además un plugin para la barra.
 - **MSX:** los tres programas, en ensamblador Z80, de 3 a 4 KB cada uno. Están ya compilados en [Releases](../../releases).
 
 No hay seguridad en el protocolo: está pensado para una red local y para un Z80. La seguridad de la wifi la pone WPA2, y el cifrado lo hace el ESP.
@@ -39,13 +39,22 @@ Sale en español o en inglés según el idioma del navegador, en modo claro u os
 
 Solo responde desde el propio PC. El puerto 8090 está abierto a la red para el MSX, pero desde otro equipo la página y su API devuelven 403.
 
-Para arrancarla basta con Python 3:
+Para arrancarla, baja de [Releases](../../releases) el ejecutable de tu sistema y ábrelo:
+
+| Sistema | Archivo |
+| --- | --- |
+| Windows | `msxdrop-windows-amd64.exe` (o `-arm64`) |
+| macOS | `msxdrop-darwin-arm64` (Apple Silicon) o `msxdrop-darwin-amd64` (Intel) |
+| Linux | `msxdrop-linux-amd64` (o `-arm64`) |
+| FreeBSD | `msxdrop-freebsd-amd64` |
+
+En Windows y macOS, un doble clic arranca el servicio y abre el navegador. Desde una terminal, en cualquier sistema:
 
 ```sh
-python3 pc/msxdrop ui        # arranca el servicio y abre el navegador (Ctrl+C lo para)
+msxdrop ui        # arranca el servicio y abre el navegador (Ctrl+C lo para)
 ```
 
-En Windows es `py pc\msxdrop ui`. Las órdenes de terminal que usan el socket de control (`msxdrop send`, `remote …`) funcionan en Linux y macOS; en Windows se usa la página.
+La página va dentro del ejecutable. Las órdenes de terminal (`msxdrop send`, `remote …`) funcionan en todos los sistemas, también en Windows 10 y 11.
 
 ## Instalación en el PC
 
@@ -54,7 +63,7 @@ En Windows es `py pc\msxdrop ui`. Las órdenes de terminal que usan el socket de
 ```
 
 El instalador hace tres cosas:
-- Copia `msxdrop` en `~/.local/bin` y la página web en `~/.local/share/msxdrop/web`.
+- Copia `msxdrop` en `~/.local/bin`. Si tienes Go, lo compila antes (`pc/build.sh`); si no, usa `pc/dist/msxdrop` (pon ahí el ejecutable de Releases).
 - Crea la unidad de usuario `msxdrop.service`.
 - Añade el plugin `msxdrop` a la barra de Omarchy.
 
@@ -237,6 +246,10 @@ Anuncio: datagrama UDP al puerto 8091 con `MSXD!` + puerto (2 bytes, little endi
 - Descubrimiento sin IP, "ya existe", sobrescribir, cancelar desde el PC a mitad de envío y salir con ESC.
 
 En openMSX va a unos 13 KB/s con trozos de 8 KB y a unos 8,5 KB/s con 4 KB. En el MSXBook real la velocidad dependerá del ESP.
+
+Las pruebas usan `pc/dist/msxdrop`; `MSXDROP=ruta` usa otro ejecutable. `cd pc && go test` comprueba los nombres 8.3, el CRC y la conversión de teclas.
+
+`pc/msxdrop` es la versión anterior en Python. Queda solo como referencia.
 
 ## Agradecimientos
 

@@ -5,7 +5,7 @@
 # Uses the msxdrop service that is running (msxdrop on).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-m=$here/../pc/msxdrop
+m=${MSXDROP:-$here/../pc/dist/msxdrop}
 files=$here/demo
 disk=$here/local/demo.dsk
 slow=${SLOW:-0.07}
@@ -42,7 +42,7 @@ boot)
   ;;
 run)
   say "Esperando a que MSXR conecte con el PC"
-  until "$m" remote info 2>/dev/null | grep -q '"connected": true'; do sleep 1; done
+  until "$m" remote info 2>/dev/null | grep -Eq '"connected": ?true'; do sleep 1; done
   "$m" remote info
 
   say "1. Tecleo un programa en BASIC desde el PC"

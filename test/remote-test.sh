@@ -9,7 +9,7 @@ run=$(realpath "$1"); secs=$2
 local=$here/local
 openmsx=${OPENMSX:-$HOME/.local/openMSX-integracion/bin/openmsx}
 fat="python3 -I $here/tools/fat.py $run/hd.dsk"
-msxdrop=$here/../pc/msxdrop
+msxdrop=${MSXDROP:-$here/../pc/dist/msxdrop}
 
 mkdir -p "$run"
 cp --reflink=auto "$local/base.dsk" "$run/hd.dsk"
@@ -36,7 +36,7 @@ emu=$!
 
 # wait for the agent
 for _ in $(seq 60); do
-  "$msxdrop" status --json | grep -q '"remote": {"connected": true' && break
+  "$msxdrop" status --json | grep -Eq '"remote": ?\{"connected": ?true' && break
   sleep 1
 done
 "$msxdrop" remote info
