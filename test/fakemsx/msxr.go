@@ -1,7 +1,8 @@
 package main
 
-// fakemsx msxr PORT: a fake MSXR that keeps a 40x24 text screen. Typed keys
-// land on it, so "msxdrop remote console" can be tried on any system.
+// fakemsx msxr PORT [WIDTH]: a fake MSXR that keeps a 40x24 text screen
+// (WIDTH 32 to 80 columns). Typed keys land on it, so "msxdrop remote
+// console" and the web page can be tried on any system.
 
 import (
 	"encoding/binary"
@@ -13,8 +14,8 @@ import (
 	"time"
 )
 
-func fakeMSXR(port int) {
-	const w, h = 40, 24
+func fakeMSXR(port, w int) {
+	const h = 24
 	scr := make([]byte, w*h)
 	for i := range scr {
 		scr[i] = ' '
@@ -90,16 +91,20 @@ func fakeMSXR(port int) {
 				}
 				send('k', nil)
 			case 'S':
-				send('S', append([]byte{0, w, h, byte(x), byte(y), w}, scr...))
+				send('S', append([]byte{0, byte(w), h, byte(x), byte(y), byte(w)}, scr...))
 			}
 		}
 	}
 }
 
 func init() {
-	if len(os.Args) == 3 && os.Args[1] == "msxr" {
+	if (len(os.Args) == 3 || len(os.Args) == 4) && os.Args[1] == "msxr" {
 		port, _ := strconv.Atoi(os.Args[2])
-		fakeMSXR(port)
+		w := 40
+		if len(os.Args) == 4 {
+			w, _ = strconv.Atoi(os.Args[3])
+		}
+		fakeMSXR(port, min(80, max(32, w)))
 		os.Exit(0)
 	}
 }

@@ -257,7 +257,9 @@ ul.list li:first-child { border-top: 0; }
   color: var(--msx-white);
   border-radius: 6px;
   font-family: var(--mono);
-  font-size: calc((100cqw - 7.2cqw) / var(--cols) / 0.6);
+  /* Like the MSX: the screen keeps its size and its 24 rows in every mode;
+     in 40 or 32 columns the characters get wider, not bigger. */
+  font-size: calc((100cqw - 7.2cqw) / 80 / 0.6);
   line-height: 1.25;
   white-space: pre;
   overflow: hidden;
@@ -267,6 +269,7 @@ ul.list li:first-child { border-top: 0; }
   outline-offset: 3px;
   transition: outline-color .15s var(--ease);
 }
+.screen .txt { display: inline-block; transform-origin: 0 0; transform: scaleX(calc(80 / var(--cols))); }
 .screen-box { container-type: inline-size; position: relative; }
 /* Invisible field that takes the typing: it gets dead keys, IME and phone keyboards */
 .kbd {
@@ -733,7 +736,7 @@ function showOffScreen() {
   screen.style.setProperty("--cols", 80);
   screen.classList.add("idle");
   const rows = t("screenOff").split("\n");
-  screen.innerHTML = esc(t("screenOff")) + '<span class="cur"> </span>' + "\n".repeat(Math.max(0, 23 - rows.length));
+  screen.innerHTML = '<span class="txt">' + esc(t("screenOff")) + '<span class="cur"> </span>' + "\n".repeat(Math.max(0, 23 - rows.length)) + "</span>";
   $("screen-live").textContent = "";
   $("screen-help").textContent = "";
   lastScreen = "";
@@ -747,7 +750,7 @@ function drawScreen(sc) {
   if (text === lastScreen) return;
   lastScreen = text;
   // MSXR draws its cursor as character 255 (shown as a full block)
-  screen.innerHTML = esc(text).replace(/█/g, '<span class="cur"> </span>');
+  screen.innerHTML = '<span class="txt">' + esc(text).replace(/█/g, '<span class="cur"> </span>') + "</span>";
   screen.classList.remove("idle");
 }
 function every() { return Date.now() - lastKey < FAST_FOR ? FAST : IDLE; }
