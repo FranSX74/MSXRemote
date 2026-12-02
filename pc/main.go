@@ -311,10 +311,15 @@ func cmdStatus(a args) {
 	if err := json.Unmarshal(data, &st); err != nil {
 		die(err.Error())
 	}
-	m := st.MSX
-	if m.Connected {
+	m, r := st.MSX, st.Remote
+	switch {
+	case m.Connected && r.Connected:
+		fmt.Printf("MSX: conectado (%s) y %s\n", strings.TrimSpace(deref(m.Name)+" "+deref(m.IP)), strings.TrimSpace(deref(r.Agent)+" "+deref(r.IP)))
+	case m.Connected:
 		fmt.Printf("MSX: conectado (%s)\n", strings.TrimSpace(deref(m.Name)+" "+deref(m.IP)))
-	} else {
+	case r.Connected:
+		fmt.Printf("MSX: conectado (%s)\n", strings.TrimSpace(deref(r.Agent)+" "+deref(r.IP)))
+	default:
 		fmt.Println("MSX: esperando")
 	}
 	for _, i := range st.Queue {
